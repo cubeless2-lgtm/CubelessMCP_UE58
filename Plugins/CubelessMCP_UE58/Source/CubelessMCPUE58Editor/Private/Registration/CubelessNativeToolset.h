@@ -55,7 +55,7 @@ public:
      * A successful compile is not proof of runtime behavior or a reload; see saved and validation_scope separately.
      */
     UFUNCTION(BlueprintCallable, Category = "Cubeless|Editor", meta = (AIIgnore))
-    static FString CompileBlueprintValidation(const FString& BlueprintPath, bool bSave = false, bool bRefreshNodes = false);
+    static FString CompileBlueprintValidation(const FString& BlueprintPath, bool bSave = false, bool bRefreshNodes = false, bool bDeferGarbageCollection = false);
 
     /** Python helper: inspect native superclass chain, package flags and existing CDO editor-only state. No asset creation or saving. */
     UFUNCTION(BlueprintCallable, Category = "Cubeless|Editor", meta = (AIIgnore))

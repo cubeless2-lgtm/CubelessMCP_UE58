@@ -8,6 +8,7 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SWrapBox.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "HAL/FileManager.h"
@@ -16,6 +17,19 @@ class FKimodoAuthoringModule : public IModuleInterface
 {
     TWeakPtr<SWindow> Window;
     IConsoleObject* OpenCommand=nullptr;
+    TRefCountPtr<UE::PackageName::IMountPoint> WorkMount;
+    FDelegateHandle EnginePreExitHandle;
+    FDelegateHandle MenuStartupHandle;
+
+    void UnmountWork()
+    {
+        // Dismount listeners need a live Content Browser and UObject system.
+        if (TRefCountPtr<UE::PackageName::IMountPoint> Mount = MoveTemp(WorkMount))
+        {
+            FPackageName::UnRegisterMountPoint(Mount);
+        }
+    }
+
     void Open()
     {
         if(auto W=Window.Pin()){W->BringToFront();return;}
@@ -57,10 +71,11 @@ public:
     {
         const FString Work=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Kimodo/EditorCache/"));
         IFileManager::Get().MakeDirectory(*Work,true);
-        FPackageName::RegisterMountPoint(TEXT("/KimodoWork/"),Work);
+        WorkMount = FPackageName::RegisterMountPoint(TEXT("/KimodoWork/"), Work);
+        EnginePreExitHandle = FCoreDelegates::OnEnginePreExit.AddRaw(this, &FKimodoAuthoringModule::UnmountWork);
         OpenCommand=IConsoleManager::Get().RegisterConsoleCommand(TEXT("Kimodo.Open"),TEXT("Open Kimodo motion editor"),
             FConsoleCommandDelegate::CreateRaw(this,&FKimodoAuthoringModule::Open),ECVF_Default);
-        UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateLambda([this]{
+        MenuStartupHandle = UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateLambda([this]{
             FToolMenuOwnerScoped Owner(this);
             UToolMenus::Get()->ExtendMenu("LevelEditor.MainMenu.Window")->FindOrAddSection("WindowLayout")
                 .AddMenuEntry("KimodoAuthoring",FText::FromString(TEXT("Kimodo · 모션 편집")),FText(),FSlateIcon(),
@@ -69,9 +84,10 @@ public:
     }
     void ShutdownModule() override
     {
-        FPackageName::UnRegisterMountPoint(TEXT("/KimodoWork/"),FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Kimodo/EditorCache/")));
+        FCoreDelegates::OnEnginePreExit.Remove(EnginePreExitHandle);
+        UnmountWork();
         if(auto W=Window.Pin()) W->RequestDestroyWindow();
-        UToolMenus::UnRegisterStartupCallback(this);
+        UToolMenus::UnRegisterStartupCallback(MenuStartupHandle);
         UToolMenus::UnregisterOwner(this);
         if(OpenCommand) IConsoleManager::Get().UnregisterConsoleObject(OpenCommand);
     }

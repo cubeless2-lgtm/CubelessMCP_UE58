@@ -77,7 +77,7 @@ namespace Cubeless::Operations
         return Encode(UE58::ReadSkeletalMeshSections(SkeletalMeshPath, LODIndex), Operation, Start);
     }
 
-    FString CompileBlueprintValidation(const FString& BlueprintPath, bool bSave, bool bRefreshNodes)
+    FString CompileBlueprintValidation(const FString& BlueprintPath, bool bSave, bool bRefreshNodes, bool bDeferGarbageCollection)
     {
         const double Start = FPlatformTime::Seconds();
         const TCHAR* Operation = TEXT("compile_blueprint_validation");
@@ -86,7 +86,7 @@ namespace Cubeless::Operations
             return Encode(MakeOperationError(TEXT("Requires the editor game thread outside PIE/SIE.")), Operation, Start);
         }
         if (BlueprintPath.IsEmpty()) { return Encode(MakeOperationError(TEXT("BlueprintPath is required.")), Operation, Start); }
-        return Encode(UE58::CompileBlueprint(BlueprintPath, bSave, bRefreshNodes), Operation, Start);
+        return Encode(UE58::CompileBlueprint(BlueprintPath, bSave, bRefreshNodes, bDeferGarbageCollection), Operation, Start);
     }
 
     FString InspectBlueprintParent(const FString& ClassPath)

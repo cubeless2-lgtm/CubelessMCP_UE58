@@ -300,7 +300,7 @@ namespace Cubeless::UE58
         return Result;
     }
 
-    TSharedRef<FJsonObject> CompileBlueprint(const FString& BlueprintPath, bool bSave, bool bRefreshNodes)
+    TSharedRef<FJsonObject> CompileBlueprint(const FString& BlueprintPath, bool bSave, bool bRefreshNodes, bool bDeferGarbageCollection)
     {
         UBlueprint* Blueprint = LoadObject<UBlueprint>(nullptr, *BlueprintPath);
         if (!Blueprint) { return Failure(TEXT("load"), TEXT("BlueprintPath must resolve to a Blueprint asset.")); }
@@ -325,7 +325,14 @@ namespace Cubeless::UE58
         Log.SetSourcePath(Blueprint->GetPathName());
         // SaveOnCompile editor preferences must not silently save this asset
         // (or compiled dependencies). The explicit validated save below owns it.
-        FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipSave, &Log);
+        EBlueprintCompileOptions Options = EBlueprintCompileOptions::SkipSave;
+        if (bDeferGarbageCollection)
+        {
+            // Leave collection to the editor after the authoring callback returns.
+            Options |= EBlueprintCompileOptions::SkipGarbageCollection;
+        }
+        Result->SetBoolField(TEXT("compiler_gc_deferred"), bDeferGarbageCollection);
+        FKismetEditorUtilities::CompileBlueprint(Blueprint, Options, &Log);
         TArray<TSharedPtr<FJsonValue>> Messages;
         TArray<TSharedPtr<FJsonValue>> Errors;
         TArray<TSharedPtr<FJsonValue>> Warnings;

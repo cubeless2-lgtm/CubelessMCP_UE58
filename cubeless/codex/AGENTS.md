@@ -31,6 +31,8 @@ These standing rules cover Unreal production using official UE MCP and Cubeless 
 
 ## Tool maintenance and evidence
 
+- Cubeless MCP를 수정할 때마다 요청자가 따로 묻지 않아도 추가·변경·삭제한 API, 도구, 에디터 보조 기능의 이름과 용도를 즉시 간단히 알린다. 최종 보고에도 변경 내역을 포함하고 빌드 결과와 실제 에디터 호출·동작 검증 결과를 구분한다.
+- 요청한 작업에 필요한 MCP API가 없거나 동작이 막히면 발견 즉시 사용자에게 어떤 작업이 왜 막혔는지 알린다. 기존 권한·안전·런타임 경계를 지키고, 허용된 Cubeless MCP 범위에서 추가·수정할 기능을 먼저 알린 뒤 구현하고 실제 동작을 검증하여 원래 작업을 이어간다.
 - Plugin editor Python belongs in `Plugins/CubelessMCP_UE58/Content/Python/cubeless_mcp_ue58/`; external clients/validators belong in `cubeless/tools/`.
 - Use official ModelContextProtocol and Toolset Registry. Do not introduce a required external server/private TCP bridge or edit Epic sources. Keep registration, domain operations and installed-engine compatibility separate.
 - Preserve public contracts, batch semantics and structured failure/change reporting. Apply [tool optimization](policies/tool-optimization.md) for consolidation.

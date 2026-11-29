@@ -24,9 +24,9 @@ FString UCubelessNativeToolset::SetSkeletalMeshSectionEnabled(const FString& Ske
     return Cubeless::UE58::SkeletalMeshSections::SetSectionEnabled(SkeletalMeshPath, LODIndex, SectionIndex, bEnabled, bSave, bDryRun);
 }
 
-FString UCubelessNativeToolset::CompileBlueprintValidation(const FString& BlueprintPath, bool bSave, bool bRefreshNodes)
+FString UCubelessNativeToolset::CompileBlueprintValidation(const FString& BlueprintPath, bool bSave, bool bRefreshNodes, bool bDeferGarbageCollection)
 {
-    return Cubeless::Operations::CompileBlueprintValidation(BlueprintPath, bSave, bRefreshNodes);
+    return Cubeless::Operations::CompileBlueprintValidation(BlueprintPath, bSave, bRefreshNodes, bDeferGarbageCollection);
 }
 
 FString UCubelessNativeToolset::InspectBlueprintParent(const FString& ClassPath)

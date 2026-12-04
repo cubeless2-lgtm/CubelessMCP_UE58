@@ -10,24 +10,31 @@ Asperitas 구름의 아랫면을 올려다보는 스카이돔이다. 넓게 접�
 
 | 매개변수 | 기본값 | 효과 |
 | --- | ---: | --- |
-| Width | 2.0 | 밝은 구름 띠의 폭 |
-| Spacing | 0.6 | 띠 사이의 간격 |
-| Bend | 0.3 | 구름 띠가 휘는 정도 |
-| Glow | 0.8 | 밝은 가장자리 주변에 빛이 퍼지는 정도 |
+| Spacing | 0.6 | 원화의 수직 투영 배율 |
+| Bend | 0.3 | 원화가 지나가는 경로가 휘는 정도 |
+| PaintingStrength | 1.0 | 원화의 표시 강도. 0에서는 하늘의 기본색과 하단 안개만 보인다. |
 | Detail | 0.45 | 구름의 잔 붓결 강도 |
 | Contrast | 1.05 | 명암 대비 |
 | Speed | 2.4 | 구름이 흐르는 속도. 0으로 설정하면 정지한다. |
+| FlowVariation | 1.0 | 구름 골을 따라 흐름의 속도와 방향이 달라지는 정도. 0이면 기존 가로 흐름, 1이면 흐름 맵을 완전히 적용한다. |
 | Phase | 0 | 흐름의 시간 오프셋. Speed가 0일 때 정지 구도를 고를 수 있다. |
 | Horizon | 1 | 하단 안개의 청회색 농도. 0이면 하단까지 밝은 지평선 색을 쓴다. |
 | HorizonFadeDegrees | 36° | 구름이 하단 안개로 사라지는 각도 폭. 기본값에서는 수평선 위 12.6°에서 시작해 아래 23.4°에서 마무리되고, 안개색은 돔 바닥까지 서서히 어두워진다. |
 
 ## 제작과 이음새 처리
 
-WebGL에서 사용하는 원화 아틀라스와 흐름 맵, 초기 구름 높이장, 노이즈를 로컬 `Sources/` 폴더에 보관했다. 텍스처를 선형 색으로 임포트하고, 원화와 흐름 맵의 가로 주소는 반복, 세로 주소는 대칭 반복으로 설정했다. 셰이더 코드는 [M_EternitySky](../../../Content/Study/EternitySky/Materials/M_EternitySky.uasset)의 Custom 노드에 들어 있다. 돔 액터는 엔진의 기본 구체에 이 머터리얼의 인스턴스를 적용한다.
+구름의 색과 명암은 `Painting` 슬롯의 [T_EternityAsperitasRealistic](../../../Content/Study/EternitySky/Textures/T_EternityAsperitasRealistic.uasset)에서 가져온다. `Current` 슬롯의 [T_EternityCurrent](../../../Content/Study/EternitySky/Textures/T_EternityCurrent.uasset)는 256×128 선형 흐름 맵이다. R은 가로 속도 변화, G는 원화의 구름 골을 따르는 상하 방향, B는 국소적인 운동의 위상을 담는다. [M_EternitySky](../../../Content/Study/EternitySky/Materials/M_EternitySky.uasset)는 가로 이동에 이 변화를 더하고, 반 주기 어긋난 두 표본을 혼합한다.
 
-원화 좌표를 흐름 맵으로 두 번 이동시키고 서로 다른 주기의 두 표본을 교차 혼합한다. 화면에 보이는 텍스처의 밉 레벨은 카메라 광선이 한 픽셀에서 차지하는 각도와 구면 투영의 배율로 계산한다. 경도가 한 바퀴를 돌거나 흐름의 위상이 초기화되는 순간에도 선명도가 이어진다. 천정에서는 구면 띠와 평면 투영을 부드럽게 섞는다.
+가로 주소는 반복, 세로 주소는 대칭 반복을 사용한다. 밉 레벨은 픽셀의 시야각과 투영 배율로 결정한다. 천정에서는 구면 띠에서 평면 투영으로 전환하고, 지평선 아래에서는 안개로 페이드한다.
 
-Unreal 버전은 보조 구름층에 초기 높이장을 이동시키며 광선당 최대 16회 적분한다. WebGL은 높이장을 시간에 따라 다시 생성하고 최대 56회 적분한다. 두 버전은 같은 흐름 맵을 사용한다. Unreal의 `MI_EternitySky`는 `Painting`에 [Asperitas 텍스처](../../../Content/Study/EternitySky/Textures/T_EternityAsperitasPainting.uasset)를 사용한다. 이 오버라이드를 초기화하면 부모 머터리얼의 `T_EternityCloudPainting`으로 돌아간다.
+<details>
+<summary>사실적인 Asperitas 텍스처</summary>
+
+[T_EternityAsperitasRealistic](../../../Content/Study/EternitySky/Textures/T_EternityAsperitasRealistic.uasset)은 기존 Asperitas 원화를 참고해 수증기층의 두께와 확산광을 사진처럼 표현한 2048×1024 텍스처다. MI의 `Painting` 슬롯에서 선택할 수 있다. 제작에는 내장 ImageGen을 사용했다.
+
+Re-create the reference as a natural photographic texture of real asperitas clouds observed from the ground. A single 2:1 landscape cloud atlas, sky filling the frame. Keep the long lateral flow but vary the distance and width between folds: two or three broad diffuse rolling cloud bases interleaved with thinner flatter banks that merge into the next mass. Give the underside real water-vapor volume, shadow fading through the vapor, slate-gray recesses, restrained pearl daylight diffusing through thinner higher patches, delicate irregular turbulent texture. Documentary weather photography, realistic optical softness, neutral cool daylight, moderate contrast. Reinterpret the forms freely to lose the painted strokes and sculpted ocean-wave look. The texture covers a continuous cloudy sky across the entire frame; match the left and right edges for horizontal tiling. No horizon, ground, blue openings, visible sun, text, borders or vignette.
+
+</details>
 
 <details>
 <summary>Asperitas 원화 제작 프롬프트 (ImageGen)</summary>
@@ -40,4 +47,4 @@ Paint a single seamless 2:1 landscape texture of Asperitas cloud undersides for 
 
 - UE 5.8.4에서 샘플 레벨을 다시 열고 PIE로 재생했다. 돔에 지정된 머터리얼, 고정 카메라에서의 구름 이동, 뒤쪽 경도를 바라본 화면을 확인했다. 머터리얼 재컴파일 오류는 0건이었다.
 - WebGL에서 경도 경계의 양쪽과 천정을 확인했다. 같은 시간에 시선을 한 바퀴 돌려 찍은 세 쌍의 화면은 RGB 채널당 최대 1/255 차이였다. 명시적 밉 레벨 확장을 끈 브라우저 경로도 그리기 오류 없이 표시됐다.
-- 스터디 에셋 8개의 패키지 참조를 확인했다. 폴더 밖 참조는 엔진 기본 구체와 NavigationSystem이었다. 로컬 검증 자료는 `Saved/EternitySkyQA`에 있다. 모바일 기기 성능과 패키징은 검증 범위 밖이다.
+- 256×128 흐름 맵 재임포트 후 머터리얼을 컴파일했다. 로컬 재생 검증 자료는 `Saved/EternitySkyQA`에 있다.

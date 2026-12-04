@@ -6,6 +6,8 @@ Asperitas 구름의 아랫면을 올려다보는 스카이돔이다. 넓게 접�
 
 [샘플 레벨](../../../Content/Study/EternitySky/L_EternitySky.umap)을 열고 플레이하면 흐름을 볼 수 있다. 다른 레벨에는 [BP_EternitySkyDome](../../../Content/Study/EternitySky/BP_EternitySkyDome.uasset)을 배치하고 카메라를 돔 안에 둔다. 돔은 반지름 약 2 km이며 충돌과 그림자는 꺼져 있다. 샘플 레벨에는 미리보기용 노출 설정이 있다.
 
+플레이하면 500m × 500m 격자 바닥 중앙에서 3인칭 캐릭터로 시작한다. WASD로 이동하고 마우스로 시선을 돌려 구름을 볼 수 있다.
+
 [MI_EternitySky](../../../Content/Study/EternitySky/Materials/MI_EternitySky.uasset)에서 다음 값을 조절한다.
 
 | 매개변수 | 기본값 | 효과 |
@@ -17,11 +19,24 @@ Asperitas 구름의 아랫면을 올려다보는 스카이돔이다. 넓게 접�
 | Contrast | 1.05 | 명암 대비 |
 | Speed | 2.4 | 구름이 흐르는 속도. 0으로 설정하면 정지한다. |
 | FlowVariation | 1.0 | 구름 골을 따라 흐름의 속도와 방향이 달라지는 정도. 0이면 기존 가로 흐름, 1이면 흐름 맵을 완전히 적용한다. |
+| FarLayerDensity | 1.0 | 수평층 MI에서는 4.0을 사용한다. 지평선에서 가장 얇고, 고도가 올라가는 즉시 간격이 넓어진다. 넓은 구름으로 돌아오는 높이는 방위와 흐름에 따라 달라진다. |
+| ZenithCapTightness | 0.0 | 수평층 MI에서는 1.0을 사용한다. 천정 투영으로 넘어가는 시야 고도 범위가 약 40–58°에서 58–71°로 이동한다. |
+| MidBankBlend | 0.0 | 수평층 MI에서는 0.74를 사용한다. 중저고도에서 같은 원화의 넓고 둥근 윗구름을 위치별로 섞는다. |
+| HorizonStormShade | 0.0 | 수평층 MI에서는 0.42를 사용한다. 먼 구름의 그늘을 청회색으로 짙게 하고, 고도 23°까지 서서히 약해진다. |
 | Phase | 0 | 흐름의 시간 오프셋. Speed가 0일 때 정지 구도를 고를 수 있다. |
 | Horizon | 1 | 하단 안개의 청회색 농도. 0이면 하단까지 밝은 지평선 색을 쓴다. |
 | HorizonFadeDegrees | 36° | 구름이 하단 안개로 사라지는 각도 폭. 기본값에서는 수평선 위 12.6°에서 시작해 아래 23.4°에서 마무리되고, 안개색은 돔 바닥까지 서서히 어두워진다. |
 
 ## 제작과 이음새 처리
+
+샘플 레벨의 돔은 수평으로 길게 겹친 구름층을 표시한다. 이 타입은 기존 MI를 부모로 두고 `Painting` 슬롯만 바꾼다. 돔의 첫 번째 머터리얼을 `MI_EternitySky`로 바꾸면 이전의 굴곡진 구름으로 전환된다. [수평층 MI](../../../Content/Study/EternitySky/Materials/MI_EternitySkyLayered.uasset) · [수평층 원화](../../../Content/Study/EternitySky/Textures/T_EternityAsperitasLayered.uasset)
+
+<details>
+<summary>수평층 원화 제작 프롬프트 · 내장 ImageGen</summary>
+
+A new seamless 2:1 landscape RGB cloud painting texture, 2048 by 1024, for an Unreal sky dome. Fill every pixel with the realistically photographed underside of a continuous cool pearl and slate-gray asperitas cloud ceiling. The defining silhouette is a succession of long, almost level cloud banks stacked one above another across the frame, present all the way to the top. Four to six main horizontal overlapping shelves: a broad soft bank with a gently hanging belly, a narrower shelf partly hiding behind it, a distant shallow fold reappearing further along. Extend each main mass laterally over most of the texture width. Low-amplitude shallow undulations, varied thickness and unequal gaps. Give banks real soft vapor thickness with diffused pearl-grey daylight on lips, soft occlusion underneath, occasional fragile horizontal wisps. Quiet broad surfaces, organic and subtle local detail. Preserve a natural overcast photographic sky and moderate contrast. The layers continue at the same heights and illumination across the left and right edges for seamless horizontal wrapping. No perspective convergence, horizon, landscape, visible sun, blue sky holes, curling vortices, waves with deep troughs, regular stripes, hard outlines, text or borders. Single flat sky texture atlas, no mockup.
+
+</details>
 
 구름의 색과 명암은 `Painting` 슬롯의 [T_EternityAsperitasRealistic](../../../Content/Study/EternitySky/Textures/T_EternityAsperitasRealistic.uasset)에서 가져온다. `Current` 슬롯의 [T_EternityCurrent](../../../Content/Study/EternitySky/Textures/T_EternityCurrent.uasset)는 256×128 선형 흐름 맵이다. R은 가로 속도 변화, G는 원화의 구름 골을 따르는 상하 방향, B는 국소적인 운동의 위상을 담는다. [M_EternitySky](../../../Content/Study/EternitySky/Materials/M_EternitySky.uasset)는 가로 이동에 이 변화를 더하고, 반 주기 어긋난 두 표본을 혼합한다.
 

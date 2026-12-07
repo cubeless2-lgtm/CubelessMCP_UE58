@@ -44,6 +44,8 @@ Asperitas 구름의 아랫면을 올려다보는 스카이돔이다. 넓게 접�
 
 `Cloud flow | conditional texture sampling` Custom 노드는 플로우 맵으로 두 시점의 UV를 변형하고, 명시적인 밉 레벨로 원화와 잔결을 읽어 섞는다. 중간층 혼합이나 잔결 강도가 0일 때 해당 텍스처 읽기를 건너뛴다.
 
+천정 혼합값이 0이면 수평층만, 1이면 천정만 샘플링한다. 두 투영이 겹치는 구간에서는 양쪽을 읽어 기존 가중치로 섞는다. 플로우 맵과 잔결을 모두 사용할 때 한쪽 투영을 생략하면 픽셀당 텍스처 샘플 7회를 줄인다.
+
 ### 밝은 구름의 잔결 텍스처
 
 `09 - Highlight Filaments`의 `HighlightFilamentTile`에서 [512×512 수증기 잔결](../../../Content/Study/EternitySky/Textures/T_EternityHighlightFilamentsWisps512.uasset)을 선택할 수 있다. ImageGen으로 생성한 결을 선형 그레이스케일로 임포트했다. 타일의 평균은 8비트 기준 128이며, 가로 반복과 세로 미러 주소 모드 및 평균 밉맵을 사용한다.

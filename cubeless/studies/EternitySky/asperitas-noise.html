@@ -1,0 +1,166 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<div id="asperitas-noise" lang="ko">
+<style>
+#asperitas-noise {display:grid;gap:.65rem;font-family:"Malgun Gothic",system-ui,sans-serif}
+#asperitas-noise canvas {width:100%;aspect-ratio:1.75;display:block;touch-action:none;cursor:grab}
+#asperitas-noise canvas:active {cursor:grabbing}
+#asperitas-noise .actions {display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}
+#asperitas-noise .sliders {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:.6rem 1.2rem}
+#asperitas-noise label {display:grid;gap:.25rem}
+#asperitas-noise input {width:100%;margin-inline:0}
+</style>
+<canvas role="img" aria-label="청회색 아스페리타스 구름의 밑면. 드래그하면 다른 방향을 볼 수 있습니다."></canvas>
+<div role="alert" hidden></div>
+<div class="actions"><strong>영원의 하늘 · 노이즈 시안</strong><span class="text-small">드래그로 둘러보기</span><button class="btn" type="button" name="play">일시정지</button><button class="btn" type="button" name="view">기본 시점</button></div>
+<div class="sliders">
+<label class="form-label"><span>층 간격　<output></output></span><input class="form-range" name="spacing" type="range" min=".55" max="1.7" step=".05" value=".85"></label>
+<label class="form-label"><span>굴곡 깊이　<output></output></span><input class="form-range" name="bend" type="range" min=".1" max="1.6" step=".05" value=".85"></label>
+<label class="form-label"><span>잔결 강도　<output></output></span><input class="form-range" name="detail" type="range" min="0" max="1" step=".05" value=".45"></label>
+<label class="form-label"><span>흐름 속도　<output></output></span><input class="form-range" name="speed" type="range" min="0" max="3" step=".1" value="1"></label>
+</div></div>
+<script>
+(()=>{
+const root=document.getElementById('asperitas-noise');
+const canvas=root.querySelector('canvas'), message=root.querySelector('[role=alert]');
+const gl=canvas.getContext('webgl2',{alpha:false,depth:false,antialias:false});
+const controls=[...root.querySelectorAll('input')], play=root.querySelector('[name=play]');
+const fail=text=>{message.hidden=false;message.textContent=text;};
+if(!gl){fail('구름을 표시하려면 WebGL 2 그래픽 가속이 필요합니다.');return;}
+const vs=`#version 300 es
+void main(){
+ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+ gl_Position=vec4(2.*p-1.,0.,1.);
+}`;
+const fs=`#version 300 es
+precision highp float;
+out vec4 color;
+uniform vec2 resolution,view;
+uniform float clock,spacing,bend,detail;
+// Gradient noise on a triangular lattice. All gradient directions come from a hash.
+vec2 gradient(vec2 p){
+ vec3 a=fract(p.xyx*vec3(.1031,.1030,.0973));
+ a+=dot(a,a.yzx+33.33);
+ vec2 h=fract((a.xx+a.yz)*a.zy)*2.-1.;
+ return h*inversesqrt(max(dot(h,h),.0001));
+}
+float noise2(vec2 p){
+ const float F=.366025404,G=.211324865;
+ vec2 i=floor(p+(p.x+p.y)*F),a=p-i+(i.x+i.y)*G;
+ vec2 stepXY=a.x>a.y?vec2(1,0):vec2(0,1);
+ vec2 b=a-stepXY+G,c=a-1.+2.*G;
+ vec3 w=max(.5-vec3(dot(a,a),dot(b,b),dot(c,c)),0.);
+ vec3 d=vec3(dot(gradient(i),a),dot(gradient(i+stepXY),b),dot(gradient(i+1.),c));
+ w*=w;
+ return 68.*dot(w*w,d);
+}
+// View a continuous, wind-advected height field from below. Long axes follow the wind.
+float underside(vec2 p){
+ vec2 wind=vec2(clock*.053,clock*.007);
+ vec2 q=p-wind+vec2(5.2,8.3);
+ float sweep=noise2(q*.28+wind*.08)+.35*noise2(q*.68+2.1);
+ vec2 f=vec2(q.x*.45,q.y*1.65/spacing + bend*sweep*.93);
+ float layer=noise2(f);
+ float fold=sqrt(layer*layer+.014);
+ return 1.15 + .10*noise2(q*.54) + bend*(.19*fold-.09*layer+.045*noise2(f*1.85+4.3));
+}
+float grain(vec2 p){
+ vec2 q=(p-vec2(clock*.05,clock*.007))*vec2(2.1,3.7);
+ q+=.65*noise2(q*.36);
+ return .62*noise2(q)+.25*noise2(q*2.1+7.)+.13*noise2(q*4.3-5.);
+}
+void main(){
+ vec2 screen=(2.*gl_FragCoord.xy-resolution)/resolution.y;
+ vec3 ray=normalize(vec3(screen*.66,1.));
+ ray.yz=mat2(cos(view.y),-sin(view.y),sin(view.y),cos(view.y))*ray.yz;
+ ray.xz=mat2(cos(view.x),-sin(view.x),sin(view.x),cos(view.x))*ray.xz;
+ // The shallow curved shell bounds projection distance even at grazing angles.
+ float slope=max(0.,ray.y);
+ float curve=.004;
+ vec2 along=ray.xz;
+ float k=curve*dot(along,along);
+ float distanceToDeck=2.36/(slope+sqrt(slope*slope+4.*k*1.18));
+ vec2 p=along*distanceToDeck;
+ // Optical depth softens grazing folds. Keep displacement continuous in the far field.
+ p+=along*(underside(p)-1.18)*min(1.2,distanceToDeck*.5);
+ float e=max(.028,length(fwidth(p))*.9);
+ float base=underside(p);
+ vec2 grad=vec2(underside(p+vec2(e,0))-underside(p-vec2(e,0)),
+                underside(p+vec2(0,e))-underside(p-vec2(0,e)))/(2.*e);
+ float grainScale=.024*detail;
+ grad+=grainScale*vec2(grain(p+vec2(e,0))-grain(p-vec2(e,0)),
+                       grain(p+vec2(0,e))-grain(p-vec2(0,e)))/(2.*e);
+ vec3 normal=normalize(vec3(grad.x,-1.,grad.y));
+ vec3 light=normalize(vec3(-.45,-.30,.84));
+ float lit=dot(normal,light);
+ float pocket=clamp((base-underside(p+light.xz*.24))/.24,0.,.7);
+ float textureLight=grain(p)*detail;
+ vec2 moving=p-vec2(clock*.053,clock*.007);
+ float veil=noise2(moving*vec2(.52,.87)-2.6);
+ float broad=noise2(moving*.38+2.);
+ float value=.48+.23*lit+.65*(1.19-base)-.15*pocket+.08*textureLight+.12*veil+.09*broad;
+ vec3 pigment=mix(vec3(.25,.302,.35),vec3(.87,.864,.838),smoothstep(.02,.95,value));
+ pigment+=vec3(.05,.025,-.008)*smoothstep(.18,.75,veil)*smoothstep(.28,.72,value);
+ float skyGlow=.5+.5*dot(normalize(ray.xz+vec2(.0001)),normalize(light.xz));
+ vec3 mist=mix(vec3(.32,.386,.428),vec3(.52,.526,.51),skyGlow*skyGlow);
+ pigment=mix(mist,pigment,smoothstep(-.025,.18,ray.y)*(.78+.22*smoothstep(.02,.55,ray.y)));
+ color=vec4(pigment,1.);
+}`;
+function shader(type,source){
+ const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);
+ if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;
+}
+const program=gl.createProgram();
+try{
+ gl.attachShader(program,shader(gl.VERTEX_SHADER,vs));gl.attachShader(program,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(program);
+ if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+}catch(error){fail('셰이더를 시작할 수 없습니다. '+error.message);return;}
+gl.useProgram(program);
+const loc=Object.fromEntries(['view','resolution','clock','spacing','bend','detail'].map(n=>[n,gl.getUniformLocation(program,n)]));
+let yaw=0,pitch=.48,time=0,paused=matchMedia('(prefers-reduced-motion: reduce)').matches,previous=0,frame=0,visible=true;
+function draw(now){
+ frame=0;
+ if(!visible||document.hidden){previous=0;return;}
+ const box=canvas.getBoundingClientRect(),scale=Math.min(devicePixelRatio,1.5,960/Math.max(box.width,1));
+ const w=Math.max(1,Math.round(box.width*scale)),h=Math.max(1,Math.round(box.height*scale));
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+ if(!paused && previous)time+=Math.min((now-previous)*.001,.12)*controls[3].valueAsNumber;
+ previous=now;gl.viewport(0,0,w,h);
+ gl.uniform2f(loc.resolution,w,h);gl.uniform2f(loc.view,yaw,pitch);gl.uniform1f(loc.clock,time);
+ for(const c of controls.slice(0,3))gl.uniform1f(loc[c.name],c.valueAsNumber);
+ gl.drawArrays(gl.TRIANGLES,0,3);
+ if(!paused && controls[3].valueAsNumber>0)schedule();
+}
+function schedule(){if(!frame)frame=requestAnimationFrame(draw);}
+function refresh(){
+ for(const c of controls)c.closest('label').querySelector('output').value=c.valueAsNumber.toFixed(2);
+ play.textContent=paused?'재생':'일시정지';schedule();
+}
+function save(){
+ const values=Object.fromEntries(controls.map(c=>[c.name,c.valueAsNumber]));
+ window.openai?.setWidgetState?.({modelContent:{...values,paused},privateContent:{yaw,pitch}})?.catch(()=>{});
+}
+function restore(s){
+ if(!s)return;
+ const data=s.modelContent||s;
+ for(const c of controls)if(Number.isFinite(data[c.name]))c.value=data[c.name];
+ if(typeof data.paused==='boolean')paused=data.paused;
+ const cam=s.privateContent||{};
+ if(Number.isFinite(cam.yaw)&&Number.isFinite(cam.pitch)){yaw=cam.yaw;pitch=Math.max(.03,Math.min(1.56,cam.pitch));}
+ previous=0;refresh();
+}
+for(const c of controls){c.oninput=refresh;c.onchange=save;}
+play.onclick=()=>{paused=!paused;previous=0;refresh();save();};
+root.querySelector('[name=view]').onclick=()=>{yaw=0;pitch=.48;schedule();save();};
+let drag=null;
+canvas.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);};
+canvas.onpointermove=e=>{if(!drag)return;yaw-=(e.clientX-drag.x)*.004;pitch=Math.min(1.56,Math.max(.03,pitch+(e.clientY-drag.y)*.004));drag={x:e.clientX,y:e.clientY};schedule();};
+canvas.onlostpointercapture=()=>{drag=null;save();};
+root.onkeydown=e=>{if(e.target.tagName==='INPUT'||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();yaw+=({ArrowLeft:-.1,ArrowRight:.1}[e.key]||0);pitch=Math.max(.03,Math.min(1.56,pitch+({ArrowUp:.08,ArrowDown:-.08}[e.key]||0)));schedule();save();};
+new ResizeObserver(schedule).observe(canvas);
+new IntersectionObserver(entries=>{visible=entries[0].isIntersecting;previous=0;if(visible)schedule();}).observe(canvas);
+document.addEventListener('visibilitychange',()=>{previous=0;schedule();});
+window.addEventListener('openai:set_globals',e=>restore(e.detail?.globals?.widgetState));
+restore(window.openai?.widgetState);refresh();
+})();
+</script>

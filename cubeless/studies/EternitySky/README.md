@@ -31,6 +31,19 @@ Asperitas 구름의 아랫면을 올려다보는 스카이돔이다. 넓게 접�
 
 ## 제작과 이음새 처리
 
+### 머터리얼 그래프
+
+[M_EternitySky](../../../Content/Study/EternitySky/Materials/M_EternitySky.uasset)의 주석 상자를 왼쪽부터 따라가면 시선과 시간, 수평층·천정 투영, 지평선 페이드, 밉 레벨, 흐름 샘플링, 잔결과 색, 출력 순으로 계산을 확인할 수 있다. 각 함수 노드를 더블클릭하면 일반 머터리얼 노드로 구성한 내부 그래프가 열린다.
+
+| 조정할 계산 | 머터리얼 함수 |
+| --- | --- |
+| 시선, 고도, 흐름의 큰 굴곡 | `MF_EternityView`, `MF_EternityMotion` |
+| 거리별 구름 간격, 수평층·천정 UV | `MF_EternityBankProfile`, `MF_EternityBelt`, `MF_EternityZenith` |
+| 밉 레벨과 지평선 안개 | `MF_EternityMipLevels`, `MF_EternityHorizon` |
+| 밝은 부위의 잔결, 명암, 최종 색 | `MF_EternityHighlight`, `MF_EternityComposite` |
+
+`Cloud flow | conditional texture sampling` Custom 노드는 플로우 맵으로 두 시점의 UV를 변형하고, 명시적인 밉 레벨로 원화와 잔결을 읽어 섞는다. 중간층 혼합이나 잔결 강도가 0일 때 해당 텍스처 읽기를 건너뛴다.
+
 ### 밝은 구름의 잔결 텍스처
 
 `09 - Highlight Filaments`의 `HighlightFilamentTile`에서 [512×512 수증기 잔결](../../../Content/Study/EternitySky/Textures/T_EternityHighlightFilamentsWisps512.uasset)을 선택할 수 있다. ImageGen으로 생성한 결을 선형 그레이스케일로 임포트했다. 타일의 평균은 8비트 기준 128이며, 가로 반복과 세로 미러 주소 모드 및 평균 밉맵을 사용한다.

@@ -1,0 +1,69 @@
+{
+  "status": "complete",
+  "outputs": {
+    "Positive": "/Game/RXSkySystem/Cubeless/Rebakes/Cubeless_RXPair4K_Edit04_20260917/Textures/T_Cubeless_CloudLight_Positive.T_Cubeless_CloudLight_Positive",
+    "Negative": "/Game/RXSkySystem/Cubeless/Rebakes/Cubeless_RXPair4K_Edit04_20260917/Textures/T_Cubeless_CloudLight_Negative.T_Cubeless_CloudLight_Negative"
+  },
+  "source_bake": "Cubeless_RXPair4K_Edit04_20260917",
+  "resolution": 4096,
+  "transport_gain": 4,
+  "phase_g": 0,
+  "stats": {
+    "Positive": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        0.26025390625,
+        0.301513671875,
+        0.330810546875,
+        0.9951171875
+      ],
+      "mean": [
+        0.03226958902982565,
+        0.054857632288566,
+        0.0520449521449896,
+        0.26596304086538464
+      ]
+    },
+    "Negative": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        0.45361328125,
+        0.272705078125,
+        0.413818359375,
+        0.25830078125
+      ],
+      "mean": [
+        0.06215122456733997,
+        0.034837001791367166,
+        0.07535715630421272,
+        0.05142916165865385
+      ]
+    }
+  },
+  "channels": {
+    "Positive": [
+      "azimuth 0 elevation 20",
+      "azimuth 90 elevation 20",
+      "zenith",
+      "coverage"
+    ],
+    "Negative": [
+      "azimuth 180 elevation 20",
+      "azimuth 270 elevation 20",
+      "nadir",
+      "mean of four horizon directions"
+    ]
+  },
+  "filter_profile": "detail",
+  "filter": "3x3 coverage-aware, 1-texel spacing, maximum 45% blend; shared weights for all eight channels"
+}

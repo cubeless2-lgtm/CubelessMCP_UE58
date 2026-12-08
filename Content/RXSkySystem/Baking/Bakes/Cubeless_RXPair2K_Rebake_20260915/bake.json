@@ -1,0 +1,496 @@
+{
+  "status": "complete",
+  "name": "Cubeless_RXPair2K_Rebake_20260915",
+  "folder": "/Game/RXSkySystem/Baking/Bakes/Cubeless_RXPair2K_Rebake_20260915",
+  "phase": "pack",
+  "index": 11,
+  "face_index": 6,
+  "sample": 8,
+  "captures": 528,
+  "outputs": {
+    "Positive": "/Game/RXSkySystem/Baking/Bakes/Cubeless_RXPair2K_Rebake_20260915/T_Cubeless_RXPair2K_Rebake_20260915_Positive.T_Cubeless_RXPair2K_Rebake_20260915_Positive",
+    "Negative": "/Game/RXSkySystem/Baking/Bakes/Cubeless_RXPair2K_Rebake_20260915/T_Cubeless_RXPair2K_Rebake_20260915_Negative.T_Cubeless_RXPair2K_Rebake_20260915_Negative"
+  },
+  "stats": {
+    "Coverage": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.99462890625,
+        0.99462890625,
+        0.99462890625,
+        1.0
+      ],
+      "mean": [
+        0.26958995828261745,
+        0.26958995828261745,
+        0.26958995828261745,
+        1.0
+      ]
+    },
+    "PX": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.0909423828125,
+        0.0909423828125,
+        0.0909423828125,
+        1.0
+      ],
+      "mean": [
+        0.016790428986916177,
+        0.016790428986916177,
+        0.016790428986916177,
+        1.0
+      ]
+    },
+    "PY": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.0872802734375,
+        0.0872802734375,
+        0.0872802734375,
+        1.0
+      ],
+      "mean": [
+        0.020654047910983745,
+        0.020654047910983745,
+        0.020654047910983745,
+        1.0
+      ]
+    },
+    "PZ": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.10205078125,
+        0.10205078125,
+        0.10205078125,
+        1.0
+      ],
+      "mean": [
+        0.015801615439928494,
+        0.015801615439928494,
+        0.015801615439928494,
+        1.0
+      ]
+    },
+    "NX": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.11712646484375,
+        0.11712646484375,
+        0.11712646484375,
+        1.0
+      ],
+      "mean": [
+        0.01647054461332468,
+        0.01647054461332468,
+        0.01647054461332468,
+        1.0
+      ]
+    },
+    "NY": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.09210205078125,
+        0.09210205078125,
+        0.09210205078125,
+        1.0
+      ],
+      "mean": [
+        0.017483089978878315,
+        0.017483089978878315,
+        0.017483089978878315,
+        1.0
+      ]
+    },
+    "NZ": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.08441162109375,
+        0.08441162109375,
+        0.08441162109375,
+        1.0
+      ],
+      "mean": [
+        0.02371281958543337,
+        0.02371281958543337,
+        0.02371281958543337,
+        1.0
+      ]
+    },
+    "H0": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.093017578125,
+        0.093017578125,
+        0.093017578125,
+        1.0
+      ],
+      "mean": [
+        0.018433205210245572,
+        0.018433205210245572,
+        0.018433205210245572,
+        1.0
+      ]
+    },
+    "H1": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.07989501953125,
+        0.07989501953125,
+        0.07989501953125,
+        1.0
+      ],
+      "mean": [
+        0.019431189848826483,
+        0.019431189848826483,
+        0.019431189848826483,
+        1.0
+      ]
+    },
+    "H2": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.115966796875,
+        0.115966796875,
+        0.115966796875,
+        1.0
+      ],
+      "mean": [
+        0.01881869251911457,
+        0.01881869251911457,
+        0.01881869251911457,
+        1.0
+      ]
+    },
+    "H3": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "max": [
+        0.091552734375,
+        0.091552734375,
+        0.091552734375,
+        1.0
+      ],
+      "mean": [
+        0.016839268115850594,
+        0.016839268115850594,
+        0.016839268115850594,
+        1.0
+      ]
+    },
+    "Positive": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        0.36376953125,
+        0.34912109375,
+        0.408203125,
+        0.99462890625
+      ],
+      "mean": [
+        0.06715936844165508,
+        0.08261619164393498,
+        0.06320646175971398,
+        0.2696345402644231
+      ]
+    },
+    "Negative": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        0.468505859375,
+        0.368408203125,
+        0.337646484375,
+        0.29931640625
+      ],
+      "mean": [
+        0.06588217845329872,
+        0.06993235991551326,
+        0.09485127834173349,
+        0.0736553485576923
+      ]
+    }
+  },
+  "restoration": {
+    "ok": true,
+    "errors": []
+  },
+  "settings": {
+    "resolution": 2048,
+    "face_resolution": 2048,
+    "samples_per_face": 8,
+    "averaging": "linear RGB additive mean of eight actual captures",
+    "capture_origin": [
+      1107.36083984375,
+      344.0741271972656,
+      210.7433319091797
+    ],
+    "capture_origin_source": "/Game/RXSkySystem/Baking/Maps/L_RXSkyBaking.L_RXSkyBaking:PersistentLevel.CameraActor_0",
+    "source_material": "/Game/RXSkySystem/Baking/Cubeless/Layouts/Study03_20260915/Materials/MI_CloudSource.MI_CloudSource",
+    "source_parameters": {
+      "source": "/Game/RXSkySystem/Baking/Cubeless/Layouts/Study03_20260915/Materials/MI_CloudSource.MI_CloudSource",
+      "parent": "/Game/RXSkySystem/Baking/Cubeless/Layouts/Study03_20260915/Materials/M_CloudSource.M_CloudSource",
+      "frozen_collection": "/Game/RXSkySystem/Baking/Cubeless/Layouts/Study03_20260915/Materials/MPC_Layout.MPC_Layout",
+      "scalars": {
+        "ExtinctionPerMeter": 0.00419999985024333,
+        "CloudDetailMip": 0.0,
+        "CloudEdgeFeather": 0.03999999910593033
+      },
+      "vectors": {
+        "CloudAlbedo": [
+          0.9800000190734863,
+          0.9900000095367432,
+          1.0,
+          1.0
+        ]
+      },
+      "slots": 32
+    },
+    "bake_materials": {
+      "transport": "/Game/RXSkySystem/Baking/Bakes/Cubeless_RXPair2K_Rebake_20260915/Materials/M_RXSkyBaking_Transport",
+      "coverage": "/Game/RXSkySystem/Baking/Bakes/Cubeless_RXPair2K_Rebake_20260915/Materials/M_RXSkyBaking_Coverage"
+    },
+    "quality": {
+      "cvars": {
+        "r.VolumetricCloud": 1,
+        "r.VolumetricRenderTarget": 0,
+        "r.VolumetricCloud.DisableCompute": 0,
+        "r.VolumetricCloud.ViewRaySampleMaxCount": 512.0,
+        "r.VolumetricCloud.Shadow.ViewRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.ReflectionRaySampleMaxCount": 512.0,
+        "r.VolumetricCloud.Shadow.ReflectionRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.SampleMinCount": 64,
+        "r.VolumetricCloud.SampleClampCount": 512,
+        "r.VolumetricCloud.DistanceToSampleMaxCount": 1.0,
+        "r.VolumetricCloud.StepSizeOnZeroConservativeDensity": 1
+      },
+      "components": {
+        "view_sample_count_scale": 5.333333492279053,
+        "shadow_view_sample_count_scale": 0.5,
+        "reflection_view_sample_count_scale_value": 5.333333492279053,
+        "shadow_reflection_view_sample_count_scale_value": 0.5
+      }
+    },
+    "cloud_layer": {
+      "layer_bottom_altitude": 0.05000000074505806,
+      "layer_height": 12.0,
+      "tracing_max_distance": 40.0,
+      "planet_radius": 6360.0
+    },
+    "transport_octaves": 1,
+    "coverage_octaves": 0,
+    "sky_atmosphere": 0,
+    "persistent_capture_state": true,
+    "capture_source": "SCS_SCENE_COLOR_HDR"
+  },
+  "quality": {
+    "ok": true,
+    "profile": "cubeless_svt",
+    "before": {
+      "schema_version": 1,
+      "cloud_path": "/Game/RXSkySystem/Baking/Maps/L_RXSkyBaking.L_RXSkyBaking:PersistentLevel.BP_RXSkyBaking_C_0.Cloud",
+      "cvars": {
+        "r.VolumetricCloud": 1,
+        "r.VolumetricRenderTarget": 1,
+        "r.VolumetricCloud.DisableCompute": 0,
+        "r.VolumetricCloud.ViewRaySampleMaxCount": 256.0,
+        "r.VolumetricCloud.Shadow.ViewRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.ReflectionRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.Shadow.ReflectionRaySampleMaxCount": 24.0,
+        "r.VolumetricCloud.SampleMinCount": 2,
+        "r.VolumetricCloud.SampleClampCount": 2147483647,
+        "r.VolumetricCloud.DistanceToSampleMaxCount": 15.0,
+        "r.VolumetricCloud.StepSizeOnZeroConservativeDensity": 1
+      },
+      "components": {
+        "view_sample_count_scale": 2.6666667461395264,
+        "shadow_view_sample_count_scale": 0.5,
+        "reflection_view_sample_count_scale_value": 4.0,
+        "shadow_reflection_view_sample_count_scale_value": 4.0
+      }
+    },
+    "requested": {
+      "cvars": {
+        "r.VolumetricCloud": 1,
+        "r.VolumetricRenderTarget": 0,
+        "r.VolumetricCloud.DisableCompute": 0,
+        "r.VolumetricCloud.ViewRaySampleMaxCount": 512.0,
+        "r.VolumetricCloud.Shadow.ViewRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.ReflectionRaySampleMaxCount": 512.0,
+        "r.VolumetricCloud.Shadow.ReflectionRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.SampleMinCount": 64,
+        "r.VolumetricCloud.SampleClampCount": 512,
+        "r.VolumetricCloud.DistanceToSampleMaxCount": 1.0,
+        "r.VolumetricCloud.StepSizeOnZeroConservativeDensity": 1
+      },
+      "components": {
+        "view_sample_count_scale": 5.333333333333333,
+        "shadow_view_sample_count_scale": 0.5,
+        "reflection_view_sample_count_scale_value": 5.333333333333333,
+        "shadow_reflection_view_sample_count_scale_value": 0.5
+      }
+    },
+    "applied": {
+      "cvars": {
+        "r.VolumetricCloud": 1,
+        "r.VolumetricRenderTarget": 0,
+        "r.VolumetricCloud.DisableCompute": 0,
+        "r.VolumetricCloud.ViewRaySampleMaxCount": 512.0,
+        "r.VolumetricCloud.Shadow.ViewRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.ReflectionRaySampleMaxCount": 512.0,
+        "r.VolumetricCloud.Shadow.ReflectionRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.SampleMinCount": 64,
+        "r.VolumetricCloud.SampleClampCount": 512,
+        "r.VolumetricCloud.DistanceToSampleMaxCount": 1.0,
+        "r.VolumetricCloud.StepSizeOnZeroConservativeDensity": 1
+      },
+      "components": {
+        "view_sample_count_scale": 5.333333333333333,
+        "shadow_view_sample_count_scale": 0.5,
+        "reflection_view_sample_count_scale_value": 5.333333333333333,
+        "shadow_reflection_view_sample_count_scale_value": 0.5
+      }
+    },
+    "readback": {
+      "cvars": {
+        "r.VolumetricCloud": 1,
+        "r.VolumetricRenderTarget": 0,
+        "r.VolumetricCloud.DisableCompute": 0,
+        "r.VolumetricCloud.ViewRaySampleMaxCount": 512.0,
+        "r.VolumetricCloud.Shadow.ViewRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.ReflectionRaySampleMaxCount": 512.0,
+        "r.VolumetricCloud.Shadow.ReflectionRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.SampleMinCount": 64,
+        "r.VolumetricCloud.SampleClampCount": 512,
+        "r.VolumetricCloud.DistanceToSampleMaxCount": 1.0,
+        "r.VolumetricCloud.StepSizeOnZeroConservativeDensity": 1
+      },
+      "components": {
+        "view_sample_count_scale": 5.333333492279053,
+        "shadow_view_sample_count_scale": 0.5,
+        "reflection_view_sample_count_scale_value": 5.333333492279053,
+        "shadow_reflection_view_sample_count_scale_value": 0.5
+      }
+    },
+    "errors": []
+  },
+  "quality_restoration": {
+    "ok": true,
+    "restored": {
+      "cvars": {
+        "r.VolumetricCloud": 1,
+        "r.VolumetricRenderTarget": 1,
+        "r.VolumetricCloud.DisableCompute": 0,
+        "r.VolumetricCloud.ViewRaySampleMaxCount": 256.0,
+        "r.VolumetricCloud.Shadow.ViewRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.ReflectionRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.Shadow.ReflectionRaySampleMaxCount": 24.0,
+        "r.VolumetricCloud.SampleMinCount": 2,
+        "r.VolumetricCloud.SampleClampCount": 2147483647,
+        "r.VolumetricCloud.DistanceToSampleMaxCount": 15.0,
+        "r.VolumetricCloud.StepSizeOnZeroConservativeDensity": 1
+      },
+      "components": {
+        "view_sample_count_scale": 2.6666667461395264,
+        "shadow_view_sample_count_scale": 0.5,
+        "reflection_view_sample_count_scale_value": 4.0,
+        "shadow_reflection_view_sample_count_scale_value": 4.0
+      }
+    },
+    "readback": {
+      "cvars": {
+        "r.VolumetricCloud": 1,
+        "r.VolumetricRenderTarget": 1,
+        "r.VolumetricCloud.DisableCompute": 0,
+        "r.VolumetricCloud.ViewRaySampleMaxCount": 256.0,
+        "r.VolumetricCloud.Shadow.ViewRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.ReflectionRaySampleMaxCount": 80.0,
+        "r.VolumetricCloud.Shadow.ReflectionRaySampleMaxCount": 24.0,
+        "r.VolumetricCloud.SampleMinCount": 2,
+        "r.VolumetricCloud.SampleClampCount": 2147483647,
+        "r.VolumetricCloud.DistanceToSampleMaxCount": 15.0,
+        "r.VolumetricCloud.StepSizeOnZeroConservativeDensity": 1
+      },
+      "components": {
+        "view_sample_count_scale": 2.6666667461395264,
+        "shadow_view_sample_count_scale": 0.5,
+        "reflection_view_sample_count_scale_value": 4.0,
+        "shadow_reflection_view_sample_count_scale_value": 4.0
+      }
+    },
+    "errors": []
+  },
+  "accumulation_check": [
+    1.0,
+    0.5,
+    0.25
+  ],
+  "elapsed_seconds": 480.9219999999623,
+  "transport_gain": 4,
+  "phase_g": 0,
+  "scatter_octaves": 1,
+  "projection": "RX hemisphere azimuthal equidistant; uv=.5+acos(z)/pi*(y,-x)/length(xy)",
+  "negative_alpha": "mean of four horizon directional captures * transport_gain"
+}

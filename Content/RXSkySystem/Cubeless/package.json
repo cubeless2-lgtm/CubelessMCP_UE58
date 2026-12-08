@@ -1,0 +1,68 @@
+{
+  "status": "complete",
+  "outputs": {
+    "Positive": "/Game/RXSkySystem/Cubeless/Textures/T_Cubeless_CloudLight_Positive.T_Cubeless_CloudLight_Positive",
+    "Negative": "/Game/RXSkySystem/Cubeless/Textures/T_Cubeless_CloudLight_Negative.T_Cubeless_CloudLight_Negative"
+  },
+  "source_bake": "Cubeless_RXPair2K_20260914",
+  "resolution": 2048,
+  "transport_gain": 4,
+  "phase_g": 0,
+  "stats": {
+    "Positive": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        0.362548828125,
+        0.39599609375,
+        0.358642578125,
+        0.9931640625
+      ],
+      "mean": [
+        0.0626675417790046,
+        0.06397583392950204,
+        0.06610602942796853,
+        0.2667048527644231
+      ]
+    },
+    "Negative": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        0.302490234375,
+        0.33544921875,
+        0.414794921875,
+        0.30029296875
+      ],
+      "mean": [
+        0.06661925063683437,
+        0.06329086193671593,
+        0.09580436234290783,
+        0.07066932091346154
+      ]
+    }
+  },
+  "channels": {
+    "Positive": [
+      "azimuth 0 elevation 20",
+      "azimuth 90 elevation 20",
+      "zenith",
+      "coverage"
+    ],
+    "Negative": [
+      "azimuth 180 elevation 20",
+      "azimuth 270 elevation 20",
+      "nadir",
+      "mean of four horizon directions"
+    ]
+  },
+  "filter": "5x5 binomial, 2-texel spacing, Positive-alpha edge weight shared by all eight channels"
+}

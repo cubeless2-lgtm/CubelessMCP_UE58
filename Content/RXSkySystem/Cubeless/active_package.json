@@ -1,0 +1,24 @@
+{
+  "source_bake": "Cubeless_RXPair4K_Edit05_20260917",
+  "report": "Rebakes/Cubeless_RXPair4K_Edit05_20260917/package.json",
+  "outputs": {
+    "Positive": "/Game/RXSkySystem/Cubeless/Rebakes/Cubeless_RXPair4K_Edit05_20260917/Textures/T_Cubeless_CloudLight_Positive.T_Cubeless_CloudLight_Positive",
+    "Negative": "/Game/RXSkySystem/Cubeless/Rebakes/Cubeless_RXPair4K_Edit05_20260917/Textures/T_Cubeless_CloudLight_Negative.T_Cubeless_CloudLight_Negative"
+  },
+  "previous_outputs": {
+    "Positive": "/Game/RXSkySystem/Cubeless/Rebakes/Cubeless_RXPair4K_Edit04_20260917/Textures/T_Cubeless_CloudLight_Positive.T_Cubeless_CloudLight_Positive",
+    "Negative": "/Game/RXSkySystem/Cubeless/Rebakes/Cubeless_RXPair4K_Edit04_20260917/Textures/T_Cubeless_CloudLight_Negative.T_Cubeless_CloudLight_Negative"
+  },
+  "preview_before": {
+    "CloudSkyBlend": 0.6800000071525574,
+    "DayMidtoneSkyBlend": 0.7200000286102295,
+    "CloudHaze": 0.2199999988079071
+  },
+  "preview_after": {
+    "CloudSkyBlend": 0.4,
+    "DayMidtoneSkyBlend": 0.4,
+    "CloudHaze": 0.14
+  },
+  "package_name": "Cubeless_RXPair4K_Edit05_20260917",
+  "filter_profile": "detail"
+}

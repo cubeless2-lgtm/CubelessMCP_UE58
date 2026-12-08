@@ -1,0 +1,166 @@
+{
+  "name": "Cubeless_Study03_Static2K_Edge2_20260914",
+  "folder": "/Game/RXSkySystem/Baking/Bakes/Cubeless_Study03_Static2K_Edge2_20260914",
+  "status": "complete",
+  "restoration": {
+    "ok": true,
+    "errors": []
+  },
+  "outputs": {
+    "HDR": "/Game/RXSkySystem/Baking/Bakes/Cubeless_Study03_Static2K_Edge2_20260914/T_Cubeless_Study03_Static2K_Edge2_20260914_Static_HDR.T_Cubeless_Study03_Static2K_Edge2_20260914_Static_HDR",
+    "Packed": "/Game/RXSkySystem/Baking/Bakes/Cubeless_Study03_Static2K_Edge2_20260914/T_Cubeless_Study03_Static2K_Edge2_20260914_Static_BC7.T_Cubeless_Study03_Static2K_Edge2_20260914_Static_BC7"
+  },
+  "normalization_scale": 0.1337255859375,
+  "settings": {
+    "resolution": 2048,
+    "source_bake": "Cubeless_Study03_Static2K_HQ_20260914",
+    "source_hdr": "/Game/RXSkySystem/Baking/Bakes/Cubeless_Study03_Static2K_HQ_20260914/T_Cubeless_Study03_Static2K_HQ_20260914_Static_HDR.T_Cubeless_Study03_Static2K_HQ_20260914_Static_HDR",
+    "method": "5x5 binomial filter of integrated RGB and coverage; dense interior preserved",
+    "radius_texels": 2.0,
+    "source_capture_settings": {
+      "schema": "RXSkyBaking.StaticThreeBasis.v1",
+      "resolution": 2048,
+      "face_resolution": 2048,
+      "samples_per_face": 8,
+      "averaging": "linear RGB mean of eight actual captures",
+      "passes": [
+        [
+          "Coverage",
+          0.0,
+          90.0,
+          true
+        ],
+        [
+          "D0",
+          0.0,
+          26.56505117707799,
+          false
+        ],
+        [
+          "D1",
+          120.0,
+          26.56505117707799,
+          false
+        ],
+        [
+          "D2",
+          240.0,
+          26.56505117707799,
+          false
+        ]
+      ],
+      "capture_origin": [
+        1107.36083984375,
+        344.0741271972656,
+        210.7433319091797
+      ],
+      "capture_origin_source": "/Game/RXSkySystem/Baking/Maps/L_RXSkyBaking.L_RXSkyBaking:PersistentLevel.CameraActor_0",
+      "source_material": "/Game/RXSkySystem/Baking/Cubeless/Layouts/Study03_20260914/Materials/MI_CloudSource.MI_CloudSource",
+      "source_parameters": {
+        "source": "/Game/RXSkySystem/Baking/Cubeless/Layouts/Study03_20260914/Materials/MI_CloudSource.MI_CloudSource",
+        "parent": "/Game/RXSkySystem/Baking/Cubeless/Layouts/Study03_20260914/Materials/M_CloudSource.M_CloudSource",
+        "frozen_collection": "/Game/RXSkySystem/Baking/Cubeless/Layouts/Study03_20260914/Materials/MPC_Layout.MPC_Layout",
+        "scalars": {
+          "ExtinctionPerMeter": 0.00419999985024333,
+          "CloudDetailMip": 0.0,
+          "CloudEdgeFeather": 0.03999999910593033
+        },
+        "vectors": {
+          "CloudAlbedo": [
+            0.9800000190734863,
+            0.9900000095367432,
+            1.0,
+            1.0
+          ]
+        },
+        "slots": 32
+      },
+      "bake_materials": {
+        "transport": "/Game/RXSkySystem/Baking/Bakes/Cubeless_Study03_Static2K_HQ_20260914/Materials/M_RXSkyBaking_Transport",
+        "coverage": "/Game/RXSkySystem/Baking/Bakes/Cubeless_Study03_Static2K_HQ_20260914/Materials/M_RXSkyBaking_Coverage"
+      },
+      "quality": {
+        "cvars": {
+          "r.VolumetricCloud": 1,
+          "r.VolumetricRenderTarget": 0,
+          "r.VolumetricCloud.DisableCompute": 0,
+          "r.VolumetricCloud.ViewRaySampleMaxCount": 512.0,
+          "r.VolumetricCloud.Shadow.ViewRaySampleMaxCount": 80.0,
+          "r.VolumetricCloud.ReflectionRaySampleMaxCount": 512.0,
+          "r.VolumetricCloud.Shadow.ReflectionRaySampleMaxCount": 80.0,
+          "r.VolumetricCloud.SampleMinCount": 64,
+          "r.VolumetricCloud.SampleClampCount": 512,
+          "r.VolumetricCloud.DistanceToSampleMaxCount": 1.0,
+          "r.VolumetricCloud.StepSizeOnZeroConservativeDensity": 1
+        },
+        "components": {
+          "view_sample_count_scale": 5.333333492279053,
+          "shadow_view_sample_count_scale": 0.5,
+          "reflection_view_sample_count_scale_value": 5.333333492279053,
+          "shadow_reflection_view_sample_count_scale_value": 0.5
+        }
+      },
+      "cloud_layer": {
+        "layer_bottom_altitude": 0.05000000074505806,
+        "layer_height": 12.0,
+        "tracing_max_distance": 40.0,
+        "planet_radius": 6360.0
+      },
+      "transport_octaves": 1,
+      "phase_g": 0,
+      "coverage_octaves": 0,
+      "sun_lux": 1,
+      "sky_atmosphere": 0,
+      "persistent_capture_state": true,
+      "capture_source": "SCS_SCENE_COLOR_HDR",
+      "keep_hdr": true
+    }
+  },
+  "source_gpu_dimensions": [
+    2048,
+    2048
+  ],
+  "stats": {
+    "FilteredHDR": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        0.09039306640625,
+        0.09820556640625,
+        0.08062744140625,
+        0.9931640625
+      ],
+      "mean": [
+        0.01674667573892153,
+        0.018936817462627705,
+        0.01488519746523637,
+        0.26673302283653844
+      ]
+    },
+    "Packed": {
+      "min": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        0.9450980392156862,
+        0.9411764705882353,
+        0.9294117647058824,
+        0.9921568627450981
+      ],
+      "mean": [
+        0.29298642533936653,
+        0.2909502262443439,
+        0.24155354449472097,
+        0.26666666666666666
+      ]
+    }
+  },
+  "scope": "Offline filter only; no new volume capture, light, actor, CVar or source asset edits"
+}

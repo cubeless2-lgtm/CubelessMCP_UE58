@@ -1,0 +1,33 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1",
+  "FriendlyName": "Cubeless NeDO Cloth",
+  "Description": "Learned cloth optimizer for single-layer capes.",
+  "Category": "Physics",
+  "EnabledByDefault": true,
+  "CanContainContent": false,
+  "SupportedTargetPlatforms": [
+    "Win64",
+    "Android",
+    "IOS"
+  ],
+  "Modules": [
+    {
+      "Name": "CubelessNeDO",
+      "Type": "Runtime",
+      "LoadingPhase": "PostConfigInit",
+      "PlatformAllowList": [
+        "Win64",
+        "Android",
+        "IOS"
+      ]
+    }
+  ],
+  "Plugins": [
+    {
+      "Name": "ProceduralMeshComponent",
+      "Enabled": true
+    }
+  ]
+}

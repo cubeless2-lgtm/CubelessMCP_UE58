@@ -1,0 +1,18 @@
+using UnrealBuildTool;
+
+public class CubelessNeDO : ModuleRules
+{
+    public CubelessNeDO(ReadOnlyTargetRules Target) : base(Target)
+    {
+        PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+        PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "ProceduralMeshComponent" });
+        PrivateDependencyModuleNames.AddRange(new[] { "Projects", "RenderCore", "RHI" });
+        if (Target.Configuration != UnrealTargetConfiguration.Shipping)
+        {
+            PrivateDependencyModuleNames.Add("ClothingSystemRuntimeInterface");
+        }
+        RuntimeDependencies.Add("$(PluginDir)/Resources/NeDO-coalesced-fp32.bin", StagedFileType.UFS);
+        RuntimeDependencies.Add("$(PluginDir)/Resources/LICENSE-NeDO.txt", StagedFileType.UFS);
+        RuntimeDependencies.Add("$(PluginDir)/Resources/NeDO-source.txt", StagedFileType.UFS);
+    }
+}

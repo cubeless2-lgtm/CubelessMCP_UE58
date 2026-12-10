@@ -1,0 +1,25 @@
+// Float offsets in the published 96-wide checkpoint.
+static const uint Enc0Weight = 0;
+static const uint Enc0Bias = 864;
+static const uint Enc1Weight = 960;
+static const uint Enc1Bias = 10176;
+static const uint Norm1Weight = 10272;
+static const uint Norm1Bias = 10368;
+static const uint ProjWeight = 10464;
+static const uint ProjBias = 19680;
+static const uint Norm2Weight = 19776;
+static const uint Norm2Bias = 19872;
+static const uint Mlp0Weight = 19968;
+static const uint Mlp0Bias = 56832;
+static const uint Mlp1Weight = 57216;
+static const uint Mlp1Bias = 94080;
+static const uint OutNormWeight = 94176;
+static const uint OutNormBias = 94272;
+static const uint Dir0Weight = 94368;
+static const uint Dir0Bias = 103584;
+static const uint Dir1Weight = 103680;
+static const uint Dir1Bias = 103968;
+static const uint Scale0Weight = 103971;
+static const uint Scale0Bias = 113187;
+static const uint Scale1Weight = 113283;
+static const uint Scale1Bias = 113571;

@@ -1,0 +1,4 @@
+Neural Deformable Optimizer by Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin and Anka He Chen.
+https://github.com/zhojyu/nedo/tree/5f9e94f583e08d7ce4c195ea3aca3c5883dafaa4
+NeDO-coalesced-fp32.bin repacks the published checkpoints/2026-12-08.pt network tensors in state-dict order, little-endian float32. ProjWeight, Mlp0Weight, Mlp1Weight and Dir0Weight are stored input-major; all other tensors retain their original layout.
+The shader adapts the inference equations in nedo/nn/network.py for Unreal compute. The small cape uses a spring energy and one analytic body capsule.

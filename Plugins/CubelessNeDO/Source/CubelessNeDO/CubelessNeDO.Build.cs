@@ -7,6 +7,11 @@ public class CubelessNeDO : ModuleRules
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "ProceduralMeshComponent" });
         PrivateDependencyModuleNames.AddRange(new[] { "Projects", "RenderCore", "RHI" });
+        if (Target.Platform == UnrealTargetPlatform.Win64 || Target.Platform == UnrealTargetPlatform.Android)
+        {
+            PrivateDependencyModuleNames.Add("VulkanRHI");
+            AddEngineThirdPartyPrivateStaticDependencies(Target, "Vulkan");
+        }
         if (Target.Configuration != UnrealTargetConfiguration.Shipping)
         {
             PrivateDependencyModuleNames.Add("ClothingSystemRuntimeInterface");

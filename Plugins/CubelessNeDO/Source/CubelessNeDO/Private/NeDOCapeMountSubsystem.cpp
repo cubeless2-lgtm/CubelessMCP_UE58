@@ -5,6 +5,8 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
+#include "Engine/StaticMesh.h"
+#include "StaticMeshResources.h"
 #include "EngineUtils.h"
 #include "GameFramework/Character.h"
 #include "RHI.h"
@@ -48,7 +50,12 @@ void UNeDOCapeMountSubsystem::MountCape(AActor* Actor)
         auto* Cape = NewObject<UNeDOClothComponent>(Character, NAME_None, RF_Transient);
         Cape->CapeMesh = Mount->GetStaticMesh();
         Cape->WorldMotionInfluence = 0.35f;
-        Cape->SetMaterial(0, Mount->GetMaterial(0));
+        const FStaticMeshRenderData* RenderData = Cape->CapeMesh->GetRenderData();
+        if (RenderData && !RenderData->LODResources.IsEmpty() && !RenderData->LODResources[0].Sections.IsEmpty())
+        {
+            const int32 MaterialSlot = RenderData->LODResources[0].Sections[0].MaterialIndex;
+            Cape->SetMaterial(0, Mount->GetMaterial(MaterialSlot));
+        }
         // The solver accepts one upright, mount-local body capsule in centimetres.
         for (USceneComponent* Child : Mount->GetAttachChildren())
         {

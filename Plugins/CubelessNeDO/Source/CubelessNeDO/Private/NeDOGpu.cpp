@@ -9,6 +9,9 @@
 #include "RenderingThread.h"
 #include "RHIGPUReadback.h"
 #include "ShaderParameterStruct.h"
+#if PLATFORM_WINDOWS || PLATFORM_ANDROID
+#include "IVulkanDynamicRHI.h"
+#endif
 
 static bool SupportsNeDOShaderPlatform(EShaderPlatform Platform)
 {
@@ -19,8 +22,24 @@ static bool SupportsNeDOShaderPlatform(EShaderPlatform Platform)
 
 bool CanRunNeDOOnCurrentRHI()
 {
-    return FApp::CanEverRender() && GIsRHIInitialized
-        && SupportsNeDOShaderPlatform(GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel]);
+    if (!FApp::CanEverRender() || !GIsRHIInitialized || GUsingNullRHI ||
+        !SupportsNeDOShaderPlatform(GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel])) return false;
+#if PLATFORM_WINDOWS || PLATFORM_ANDROID
+    if (GDynamicRHI->GetInterfaceType() == ERHIInterfaceType::Vulkan)
+    {
+        auto* Vulkan = GetIVulkanDynamicRHI();
+        const auto GetProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+            Vulkan->RHIGetVkInstanceProcAddr("vkGetPhysicalDeviceProperties"));
+        if (!GetProperties) return false;
+        VkPhysicalDeviceProperties Device{};
+        GetProperties(Vulkan->RHIGetVkPhysicalDevice(), &Device);
+        // The encoder and message-passing kernels each bind six storage buffers.
+        constexpr uint32 RequiredStorageBuffers = 6;
+        return Device.limits.maxPerStageDescriptorStorageBuffers >= RequiredStorageBuffers &&
+            Device.limits.maxDescriptorSetStorageBuffers >= RequiredStorageBuffers;
+    }
+#endif
+    return true;
 }
 
 class FNeDOCompute : public FGlobalShader

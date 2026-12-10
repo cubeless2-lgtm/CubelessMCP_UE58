@@ -10,6 +10,7 @@ class CUBELESSNEDO_API UNeDOClothComponent : public UProceduralMeshComponent
     GENERATED_BODY()
 public:
     UNeDOClothComponent(const FObjectInitializer& ObjectInitializer);
+    UNeDOClothComponent(FVTableHelper& Helper);
     virtual ~UNeDOClothComponent() override;
 
     /** Optional cape. LOD 0 section 0, local +Z up, Allow CPU Access required for cooked games. An empty slot creates a sample cape. */

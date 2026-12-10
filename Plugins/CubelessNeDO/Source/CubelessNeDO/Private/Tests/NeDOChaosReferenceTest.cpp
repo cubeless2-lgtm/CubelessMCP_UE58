@@ -111,6 +111,8 @@ bool FNeDOChaosTest::RunTest(const FString&)
         Source->SetObjectPropertyValue_InContainer(Args.GetStructMemory(),Cape);
         Physics->SetObjectPropertyValue_InContainer(Args.GetStructMemory(),PA);
         Cape->ProcessEvent(AddSource,Args.GetStructMemory());
+        // The reference capsule uses this component's own bones, so there is no other tick to wait for.
+        Cape->PrimaryComponentTick.RemovePrerequisite(Cape, Cape->PrimaryComponentTick);
         ADD_LATENT_AUTOMATION_COMMAND(FExerciseChaosReference(this,Actor,Cape,PA));
         return true;
     }

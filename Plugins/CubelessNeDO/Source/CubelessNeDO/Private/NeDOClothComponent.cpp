@@ -61,6 +61,7 @@ UNeDOClothComponent::UNeDOClothComponent(const FObjectInitializer& ObjectInitial
     PrimaryComponentTick.TickGroup=TG_PostPhysics;
     SetCollisionEnabled(ECollisionEnabled::NoCollision);
 }
+UNeDOClothComponent::UNeDOClothComponent(FVTableHelper& Helper) : Super(Helper) {}
 UNeDOClothComponent::~UNeDOClothComponent()=default;
 void UNeDOClothComponent::BeginPlay() { Super::BeginPlay(); ResetCloth(); }
 void UNeDOClothComponent::EndPlay(const EEndPlayReason::Type Reason) { Cloth.Reset(); Super::EndPlay(Reason); }
@@ -77,9 +78,20 @@ bool UNeDOClothComponent::ResetCloth()
     TArray<FVector2D> UV; TArray<FProcMeshTangent> Tangents;
     if(CapeMesh)
     {
-        if(!CapeMesh->GetRenderData() || CapeMesh->GetRenderData()->LODResources.IsEmpty() ||
-            CapeMesh->GetRenderData()->LODResources[0].Sections.IsEmpty() || (!GIsEditor && !CapeMesh->bAllowCPUAccess))
+        const FStaticMeshRenderData* RenderData=CapeMesh->GetRenderData();
+        if(!RenderData || RenderData->LODResources.IsEmpty() || RenderData->GetCurrentFirstLODIdx(0)!=0 ||
+            RenderData->LODResources[0].Sections.IsEmpty() || (!GIsEditor && !CapeMesh->bAllowCPUAccess))
             return Fail(TEXT("Cape requires LOD 0 section 0 with accessible vertex data"));
+        const FStaticMeshLODResources& LOD=RenderData->LODResources[0];
+        const FStaticMeshSection& Section=LOD.Sections[0];
+        const auto& Buffers=LOD.VertexBuffers;
+        const uint64 IndexEnd=uint64(Section.FirstIndex)+3ull*Section.NumTriangles;
+        if (!Section.NumTriangles || IndexEnd > uint64(LOD.IndexBuffer.GetIndexDataSize())/(LOD.IndexBuffer.Is32Bit()?4u:2u) ||
+            Section.MaxVertexIndex >= Buffers.PositionVertexBuffer.GetNumVertices() ||
+            Section.MaxVertexIndex >= Buffers.StaticMeshVertexBuffer.GetNumVertices() ||
+            !Buffers.PositionVertexBuffer.GetVertexData() || !Buffers.StaticMeshVertexBuffer.GetTangentData() ||
+            !Buffers.StaticMeshVertexBuffer.GetNumTexCoords() || !Buffers.StaticMeshVertexBuffer.GetTexCoordData())
+            return Fail(TEXT("Cape requires resident CPU indices, positions, tangents and UV0 for LOD 0 section 0"));
         UKismetProceduralMeshLibrary::GetSectionFromStaticMesh(CapeMesh,0,0,S.RenderVertices,S.Triangles,S.Normals,UV,Tangents);
     }
     else MakeCape(S.RenderVertices,S.Triangles,UV);

@@ -26,6 +26,28 @@ float Radius;
 float HalfSegment;
 float3 Center;
 float3 Gravity;
+StructuredBuffer<float4> SkinTargets;
+uint BodyShapeCount;
+float4 BodyStarts[12];
+float4 BodyEnds[12];
+
+float3 OutsideBody(float3 p)
+{
+    for (uint i=0; i<BodyShapeCount; ++i)
+    {
+        float3 a=BodyStarts[i].xyz, axis=BodyEnds[i].xyz-a;
+        float3 delta=p-a-axis*saturate(dot(p-a,axis)/max(dot(axis,axis),1e-12));
+        float d=length(delta);
+        if (d<BodyStarts[i].w)
+            p+=(BodyStarts[i].w-d)*(d>1e-8 ? delta/d : float3(0,0,-1));
+    }
+    return p;
+}
+float3 BoundToSkin(float3 p, float4 skin)
+{
+    float3 delta=p-skin.xyz;
+    return skin.xyz+delta*min(1.0,skin.w/max(length(delta),1e-8));
+}
 
 groupshared float A[96];
 groupshared float B[96];
@@ -115,6 +137,9 @@ void Main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex,uint3 tid:SV_DispatchTh
     float3 start=InCurrentFrame(end);
     // Pinned nodes always contain their attachment in component space.
     float3 target=pinned ? end : InCurrentFrame(end+0.98*(end-PreviousStart[v].xyz));
+#if SKINNED_TARGETS
+    target = pinned ? SkinTargets[v].xyz : OutsideBody(BoundToSkin(target,SkinTargets[v]));
+#endif
     PreviousStart[v]=float4(start,0);
     Inertial[v]=float4(target,0);
     Nodes[v].PositionPin.xyz=pinned ? target : SafeMove(start,target);
@@ -195,6 +220,9 @@ void Main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex,uint3 tid:SV_DispatchTh
     float3 x=n.PositionPin.xyz;
     float3 delta=exp(logScale)*Direction[v].xyz;
     float3 next=n.PositionPin.w>0 ? x : SafeMove(x,x+delta);
+#if SKINNED_TARGETS
+    if (n.PositionPin.w==0) next=OutsideBody(BoundToSkin(next,SkinTargets[v]));
+#endif
     n.PositionPin.xyz=next; n.Update.xyz=next-x; n.GradientMass.xyz=Gradient[v].xyz;
     n.LogScale.xyz=min(logScale,log(0.01)); Nodes[v]=n;
 #elif STAGE == 7

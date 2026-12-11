@@ -47,13 +47,20 @@ class FNeDOCompute : public FGlobalShader
     DECLARE_GLOBAL_SHADER(FNeDOCompute);
     SHADER_USE_PARAMETER_STRUCT(FNeDOCompute, FGlobalShader);
     class FStage : SHADER_PERMUTATION_INT("STAGE", 8);
-    using FPermutationDomain = TShaderPermutationDomain<FStage>;
+    class FSkinned : SHADER_PERMUTATION_BOOL("SKINNED_TARGETS");
+    using FPermutationDomain = TShaderPermutationDomain<FStage, FSkinned>;
     static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P)
     {
-        return SupportsNeDOShaderPlatform(P.Platform);
+        const FPermutationDomain Perm(P.PermutationId);
+        const int Stage = Perm.Get<FStage>();
+        return SupportsNeDOShaderPlatform(P.Platform) && (!Perm.Get<FSkinned>() || Stage == 0 || Stage == 6);
     }
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
         SHADER_PARAMETER(uint32, VertexCount)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, SkinTargets)
+        SHADER_PARAMETER(uint32, BodyShapeCount)
+        SHADER_PARAMETER_ARRAY(FVector4f, BodyStarts, [12])
+        SHADER_PARAMETER_ARRAY(FVector4f, BodyEnds, [12])
         SHADER_PARAMETER(float, Dt)
         SHADER_PARAMETER(float, Radius)
         SHADER_PARAMETER(float, HalfSegment)
@@ -150,6 +157,14 @@ void DispatchNeDO(TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology, TShar
         };
         FNeDOCompute::FParameters Common{};
         Common.VertexCount = N;
+        if (!Job->SkinTargets.IsEmpty())
+            Common.SkinTargets = Graph.CreateSRV(CreateStructuredBuffer(Graph, TEXT("NeDO.SkinTargets"), Job->SkinTargets));
+        Common.BodyShapeCount = Job->CapsuleStarts.Num();
+        for (int32 I=0; I<Job->CapsuleStarts.Num(); ++I)
+        {
+            Common.BodyStarts[I] = Job->CapsuleStarts[I];
+            Common.BodyEnds[I] = Job->CapsuleEnds[I];
+        }
         Common.FrameX = Job->FrameX;
         Common.FrameY = Job->FrameY;
         Common.FrameZ = Job->FrameZ;

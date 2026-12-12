@@ -24,7 +24,20 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="NeDO|Garment", meta=(ClampMin="0",ClampMax="0.99")) float FixedUpperFraction = 0.2f;
     /** Maximum distance at the hem from the animated skin. Tapers to zero at the waist. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="NeDO|Garment", meta=(ClampMin="0",Units="cm")) float GarmentTravelCm = 8.f;
-    /** Bones whose physics asset capsules or spheres should collide with the garment. */
+    /** Blend the simulated surface toward bone skinning. 0 keeps the simulated result, 1 follows the animated skin exactly. Pins follow skinning before layer clearance is applied. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="NeDO|Garment", meta=(ClampMin="0",ClampMax="1")) float BoneInfluence = 0.f;
+    /** Overrides Bone Influence for named bones, blended using the garment's original skin weights. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="NeDO|Garment") TMap<FName,float> BoneInfluenceOverrides;
+    /** Submit only vertices with a NeDO contribution and the fixed neighbors that constrain them. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="NeDO|Garment") bool bCompactBoneRegion = true;
+    /** Number of vertices in the last NeDO dispatch (including fixed boundary nodes). */
+    UFUNCTION(BlueprintPure, Category="NeDO") int32 GetDispatchedVertexCount() const;
+    /** Keep separate sheets of this material element apart on the displayed garment. Initially intersecting inner layers can offset pinned render corners to clear the outer garment. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="NeDO|Garment|Layers") bool bEnableLayerContacts = true;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="NeDO|Garment|Layers", meta=(ClampMin="0",Units="cm")) float LayerThicknessCm = 0.15f;
+    /** Among components sharing an element, higher layers retain their silhouette and lower layers fit beneath them. Ties use component name. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="NeDO|Garment|Layers") int32 GarmentLayerOrder = 0;
+    /** Bones whose physics asset convex hulls, capsules or spheres should collide with the garment. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="NeDO|Garment") TArray<FName> CollisionBones = {TEXT("pelvis"), TEXT("thigh_l"), TEXT("thigh_r")};
     /** Explicit section-local render vertex indices. An empty list uses TopPinBandCm. Coincident seam vertices share a pin. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="NeDO") TArray<int32> PinnedVertices;
@@ -44,5 +57,8 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 private:
     void RestoreGarment();
+    void ResolveGarmentLayers();
+    bool DisplayLayerCage();
+    void UpdateDisplayedSection(const TArray<FVector>& Points, const TArray<FVector>& Normals, const TArray<FProcMeshTangent>& Tangents);
     TUniquePtr<FNeDOClothState> Cloth;
 };

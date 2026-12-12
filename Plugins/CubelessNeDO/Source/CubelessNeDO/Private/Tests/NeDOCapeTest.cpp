@@ -141,10 +141,10 @@ public:
             Test->AddError(TEXT("Reference solve failed to return four GPU positions"));
             return true;
         }
-        // Official checkpoint, one iteration on the asymmetric four-vertex fixture (metres).
+        // Official PyTorch checkpoint with FP16 network parameters and FP32 state, one iteration on the asymmetric four-vertex fixture (metres).
         const FVector3d Expected[]={{0,0,0},{0.1f,0,0},
-            {-1.72672026e-5,-0.1f-0.000247657241,3.24919820e-5},
-            {0.1f-8.25137977e-6,-0.1f-0.000242142618,1.28325237e-5}};
+            {-1.77946513e-5,-0.1f-0.000247532327,3.20389663e-5},
+            {0.1f-8.39794939e-6,-0.1f-0.000242812690,1.29407999e-5}};
         double Error=0;
         for(int32 I=0;I<4;++I)
         {
@@ -153,7 +153,7 @@ public:
             const FVector3d Delta=FVector3d(P.X,P.Y,P.Z)-Expected[I];
             Error=FMath::Max(Error,Delta.GetAbsMax());
         }
-        Test->TestTrue(TEXT("Maximum coordinate error below 1e-8 metres"),Error<1.e-8);
+        Test->TestTrue(TEXT("Agreement with PyTorch FP16 within 2 micrometres"),Error<2.e-6);
         Test->AddInfo(FString::Printf(TEXT("Reference maximum coordinate error %.10g m"),Error));
         return true;
     }

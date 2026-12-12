@@ -15,51 +15,65 @@ bool UNeDOGarmentBinding::BakeGarment()
     if (!Model || Model->LODModels.IsEmpty()) return false;
     const FSkeletalMeshLODModel& LOD = Model->LODModels[0];
     if (!LOD.Sections.IsValidIndex(SectionIndex) || LOD.NumTexCoords > 4) return false;
-    const FSkelMeshSection& Section = LOD.Sections[SectionIndex];
-    if (Section.SoftVertices.IsEmpty() || !Section.NumTriangles || Section.bDisabled ||
-        uint64(Section.BaseIndex) + uint64(Section.NumTriangles)*3 > uint64(LOD.IndexBuffer.Num())) return false;
-
+    const auto* Info=SourceMesh->GetLODInfo(0);
+    if (!Info || LOD.Sections[SectionIndex].bDisabled) return false;
+    auto SlotFor=[&](int I)
+    {
+        return Info->LODMaterialMap.IsValidIndex(I) && Info->LODMaterialMap[I]!=INDEX_NONE ?
+            Info->LODMaterialMap[I] : int32(LOD.Sections[I].MaterialIndex);
+    };
+    const int Slot=SlotFor(SectionIndex);
+    TArray<int32> NewSections;
     TArray<FNeDOGarmentVertex> NewVertices;
     TArray<int32> NewBones, NewTriangles;
     TArray<float> NewWeights;
-    TMap<int32,int32> Used;
-    for (uint32 I = 0; I < Section.NumTriangles*3; ++I)
+    for (int SectionId=0;SectionId<LOD.Sections.Num();++SectionId)
     {
-        const int32 Local = int32(LOD.IndexBuffer[Section.BaseIndex+I]) - int32(Section.BaseVertexIndex);
-        if (!Section.SoftVertices.IsValidIndex(Local)) return false;
-        if (const int32* Existing = Used.Find(Local)) { NewTriangles.Add(*Existing); continue; }
-        const int32 Index = NewVertices.AddDefaulted();
-        Used.Add(Local, Index);
-        NewTriangles.Add(Index);
-        const FSoftSkinVertex& Src = Section.SoftVertices[Local];
-        FNeDOGarmentVertex& V = NewVertices[Index];
-        V.Position = Src.Position;
-        V.Normal = FVector3f(Src.TangentZ);
-        V.Tangent = Src.TangentX;
-        V.FlipTangent = FVector3f::DotProduct(FVector3f::CrossProduct(V.Normal,V.Tangent),Src.TangentY)<0;
-        V.Color = Src.Color;
-        if (LOD.NumTexCoords > 0) V.UV0 = Src.UVs[0];
-        if (LOD.NumTexCoords > 1) V.UV1 = Src.UVs[1];
-        if (LOD.NumTexCoords > 2) V.UV2 = Src.UVs[2];
-        if (LOD.NumTexCoords > 3) V.UV3 = Src.UVs[3];
-        V.InfluenceStart = NewBones.Num();
-        uint32 Sum = 0;
-        for (int32 J = 0; J < MAX_TOTAL_INFLUENCES; ++J)
+        const auto& Section=LOD.Sections[SectionId];
+        if (Section.bDisabled || SlotFor(SectionId)!=Slot) continue;
+        if (Section.SoftVertices.IsEmpty() || !Section.NumTriangles ||
+            uint64(Section.BaseIndex)+uint64(Section.NumTriangles)*3>uint64(LOD.IndexBuffer.Num())) return false;
+        NewSections.Add(SectionId);
+        TMap<int32,int32> Used;
+        for (uint32 I = 0; I < Section.NumTriangles*3; ++I)
         {
-            if (!Src.InfluenceWeights[J]) continue;
-            if (!Section.BoneMap.IsValidIndex(Src.InfluenceBones[J])) return false;
-            NewBones.Add(Section.BoneMap[Src.InfluenceBones[J]]);
-            NewWeights.Add(float(Src.InfluenceWeights[J]));
-            Sum += Src.InfluenceWeights[J];
+            const int32 Local = int32(LOD.IndexBuffer[Section.BaseIndex+I]) - int32(Section.BaseVertexIndex);
+            if (!Section.SoftVertices.IsValidIndex(Local)) return false;
+            if (const int32* Existing = Used.Find(Local)) { NewTriangles.Add(*Existing); continue; }
+            const int32 Index = NewVertices.AddDefaulted();
+            Used.Add(Local, Index);
+            NewTriangles.Add(Index);
+            const FSoftSkinVertex& Src = Section.SoftVertices[Local];
+            FNeDOGarmentVertex& V = NewVertices[Index];
+            V.Position = Src.Position;
+            V.Normal = FVector3f(Src.TangentZ);
+            V.Tangent = Src.TangentX;
+            V.FlipTangent = FVector3f::DotProduct(FVector3f::CrossProduct(V.Normal,V.Tangent),Src.TangentY)<0;
+            V.Color = Src.Color;
+            if (LOD.NumTexCoords > 0) V.UV0 = Src.UVs[0];
+            if (LOD.NumTexCoords > 1) V.UV1 = Src.UVs[1];
+            if (LOD.NumTexCoords > 2) V.UV2 = Src.UVs[2];
+            if (LOD.NumTexCoords > 3) V.UV3 = Src.UVs[3];
+            V.InfluenceStart = NewBones.Num();
+            uint32 Sum = 0;
+            for (int32 J = 0; J < MAX_TOTAL_INFLUENCES; ++J)
+            {
+                if (!Src.InfluenceWeights[J]) continue;
+                if (!Section.BoneMap.IsValidIndex(Src.InfluenceBones[J])) return false;
+                NewBones.Add(Section.BoneMap[Src.InfluenceBones[J]]);
+                NewWeights.Add(float(Src.InfluenceWeights[J]));
+                Sum += Src.InfluenceWeights[J];
+            }
+            if (!Sum) return false;
+            V.InfluenceCount = NewBones.Num()-V.InfluenceStart;
+            for (int32 J=V.InfluenceStart; J<NewWeights.Num(); ++J) NewWeights[J] /= Sum;
         }
-        if (!Sum) return false;
-        V.InfluenceCount = NewBones.Num()-V.InfluenceStart;
-        for (int32 J=V.InfluenceStart; J<NewWeights.Num(); ++J) NewWeights[J] /= Sum;
     }
     Modify();
     BakedMesh = SourceMesh;
     BakedSection = SectionIndex;
-    MaterialSlot = Section.MaterialIndex;
+    BakedSections = MoveTemp(NewSections);
+    MaterialSlot = Slot;
     Vertices = MoveTemp(NewVertices);
     Triangles = MoveTemp(NewTriangles);
     Weights = MoveTemp(NewWeights);
@@ -80,14 +94,18 @@ bool UNeDOGarmentBinding::Matches(const USkeletalMeshComponent& Source) const
     const auto& Sections = Data->LODRenderData[0].RenderSections;
     const FSkeletalMeshLODInfo* Info = SourceMesh->GetLODInfo(0);
     if (!Info || !Sections.IsValidIndex(SectionIndex)) return false;
-    // UE hides a material slot per LOD. Never suppress another section sharing that slot.
+    // UE hides all sections using the same material element. Require a complete binding before replacing it.
+    uint64 NumIndices=0;
+    int32 MatchingSections=0;
     for (int32 I=0; I<Sections.Num(); ++I)
     {
         const int32 Slot = Info->LODMaterialMap.IsValidIndex(I) && Info->LODMaterialMap[I]!=INDEX_NONE ?
             Info->LODMaterialMap[I] : Sections[I].MaterialIndex;
-        if ((Slot==MaterialSlot) != (I==SectionIndex)) return false;
+        const bool Expected=BakedSections.IsEmpty() ? I==SectionIndex : BakedSections.Contains(I);
+        if ((Slot==MaterialSlot && !Sections[I].bDisabled)!=Expected) return false;
+        if (Expected) { NumIndices+=uint64(Sections[I].NumTriangles)*3; ++MatchingSections; }
     }
-    return !Sections[SectionIndex].bDisabled && Sections[SectionIndex].NumTriangles*3 == uint32(Triangles.Num());
+    return MatchingSections==FMath::Max(1,BakedSections.Num()) && NumIndices==uint64(Triangles.Num());
 }
 
 bool UNeDOGarmentBinding::Skin(USkeletalMeshComponent& Source, TArray<FVector>& Positions) const

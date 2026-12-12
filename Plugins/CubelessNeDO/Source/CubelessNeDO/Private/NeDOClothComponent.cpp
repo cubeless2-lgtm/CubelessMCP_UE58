@@ -1,5 +1,8 @@
 #include "NeDOClothComponent.h"
 #include "NeDOGpu.h"
+#include "NeDOStats.h"
+#include "NeDOLayerContacts.h"
+#include "NeDOLayerCage.h"
 #include "NeDOGarmentBinding.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
@@ -14,6 +17,11 @@
 #include "StaticMeshResources.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNeDOCloth, Log, All);
+
+DEFINE_STAT(STAT_NeDOLayerContacts);
+DECLARE_CYCLE_STAT(TEXT("CPU cloth tick (inclusive)"), STAT_NeDOClothTick, STATGROUP_NeDO);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Solver steps"), STAT_NeDOSolverSteps, STATGROUP_NeDO);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Solver vertices (sum over steps)"), STAT_NeDOSolverVertices, STATGROUP_NeDO);
 
 namespace
 {
@@ -53,14 +61,44 @@ struct FNeDOClothState
     TWeakObjectPtr<USkeletalMeshComponent> Source;
     TWeakObjectPtr<UNeDOGarmentBinding> Binding;
     bool bHidSource = false;
+    bool bWriteMotionVectors = false;
+    uint64 LastDisplayFrame = MAX_uint64;
+    FTransform LastDisplayTransform = FTransform::Identity;
+    TArray<FVector2D> MotionXY, MotionZ;
     bool bGarment = false;
     bool bResumeWithFreshPose = false;
     TSharedPtr<FNeDOJob,ESPMode::ThreadSafe> DisplayJob;
     TArray<FProcMeshTangent> DisplayTangents;
     TArray<int32> Representatives;
+    TSharedPtr<FNeDOTopology,ESPMode::ThreadSafe> Region;
+    TArray<int32> WeldToGPU,GPUToWeld;
+    TBitArray<> ActiveNodes;
+    bool RegionWasCompact=false;
+    bool CachedCompact=false;
+    int LastDispatchCount=0;
     TArray<float> TravelCm;
+    float CachedInfluence = -1.f;
+    TMap<FName,float> CachedOverrides;
+    TArray<float> VertexInfluences;
+    const FNeDOLayerCage* Cage=nullptr;
+    bool DualCage=false;
+    int CageLayout=INDEX_NONE;
+    TArray<FVector> CagePose,CagePoints,CageNormals;
+    TArray<FProcMeshTangent> CageTangents;
+    FNeDOLayerSurface LayerSurface;
+    FNeDOLayerContactCache LayerContacts;
+    const FGuid LayerRevision=FGuid::NewGuid();
+    TArray<FGuid> ContactPartners;
+    int ContactPointCount=0;
+    double ContactReach=-1;
+
+    TArray<FVector> LastLayerPoints,PreviousLayerPoints,ContactCorners;
+    TOptional<FProcMeshSection> SharedLayout;
+    FTransform PreviousLayerTransform, LastLayerTransform;
+    TArray<TWeakObjectPtr<UNeDOClothComponent>> SupportLayers;
     TArray<FVector> Skin;
-    TArray<FVector4f> Starts, Ends;
+    TArray<FVector4f> Starts, Ends, HullPlanes;
+    TArray<FUintVector4> HullRanges;
     FTransform SubmittedTransform;
     double Accumulator=0;
     int32 SubmittedSteps=0;
@@ -68,16 +106,76 @@ struct FNeDOClothState
 
     ~FNeDOClothState()
     {
-        ENQUEUE_RENDER_COMMAND(ReleaseNeDOInstance)([Resources=MoveTemp(Topology)](FRHICommandListImmediate&) {});
+        ENQUEUE_RENDER_COMMAND(ReleaseNeDOInstance)([Resources=MoveTemp(Topology),Subset=MoveTemp(Region)](FRHICommandListImmediate&) {});
     }
 };
 
 namespace
 {
+void RebuildBoneRegion(FNeDOClothState& S)
+{
+    const auto& Source=*S.Topology;
+    const int Count=Source.InitialNodes.Num();
+    TBitArray<> Active(false,Count);
+    // A welded UV seam remains dynamic if any of its render vertices uses simulation.
+    for (int I=0;I<S.RenderToSim.Num();++I)
+    {
+        const int Node=S.RenderToSim[I];
+        const float Bone=S.VertexInfluences.IsEmpty() ? S.CachedInfluence : S.VertexInfluences[I];
+        if (Bone<1.f-UE_SMALL_NUMBER && Source.InitialNodes[Node].PositionPin.W==0) Active[Node]=true;
+    }
+    if (S.Region && S.RegionWasCompact==S.CachedCompact && S.ActiveNodes==Active) return;
+    S.ActiveNodes=Active;
+    S.RegionWasCompact=S.CachedCompact;
+    TBitArray<> Included=Active;
+    if (!S.CachedCompact && Active.Contains(true)) Included.Init(true,Count);
+    else for (TConstSetBitIterator<> It(Active);It;++It)
+    {
+        const auto Row=Source.Rows[It.GetIndex()];
+        for (uint32 J=Row.X;J<Row.X+Row.Y;++J) Included[Source.Edges[J].Other]=true;
+    }
+
+    auto Region=MakeShared<FNeDOTopology,ESPMode::ThreadSafe>();
+    Region->Weights=Source.Weights;
+    S.WeldToGPU.Init(INDEX_NONE,Count);
+    S.GPUToWeld.Reset();
+    for (TConstSetBitIterator<> It(Included);It;++It) S.WeldToGPU[It.GetIndex()]=S.GPUToWeld.Add(It.GetIndex());
+    for (int Node:S.GPUToWeld)
+    {
+        auto State=Source.InitialNodes[Node];
+        State.PositionPin=Lane(SolverVector(S.Skin[S.Representatives[Node]]),Active[Node] ? 0.f : 1.f);
+        Region->InitialNodes.Add(State);
+        Region->InitialPositions.Add(State.PositionPin);
+        const uint32 Start=Region->Edges.Num();
+        const auto Row=Source.Rows[Node];
+        for (uint32 J=Row.X;J<Row.X+Row.Y;++J)
+        {
+            auto Edge=Source.Edges[J];
+            const int Other=S.WeldToGPU[Edge.Other];
+            if (Other==INDEX_NONE) continue;
+            Edge.Other=Other;
+            Region->Edges.Add(Edge);
+        }
+        Region->Rows.Emplace(Start,Region->Edges.Num()-Start);
+    }
+    // An asynchronous readback is indexed by the graph that submitted it.
+    S.Pending.Reset();
+    S.DisplayJob.Reset();
+    S.LastDispatchCount=0;
+    if (S.Region)
+    {
+        ENQUEUE_RENDER_COMMAND(ReleaseNeDOBoneRegion)([Old=MoveTemp(S.Region)](FRHICommandListImmediate&) {});
+    }
+    S.Region=Region;
+}
+
 void GatherBodyShapes(USkeletalMeshComponent& Source, const TArray<FName>& Bones, FNeDOClothState& S)
 {
     S.Starts.Reset();
     S.Ends.Reset();
+    S.HullPlanes.Reset();
+    S.HullRanges.Reset();
+    S.LayerContacts.BodyBounds.Reset();
     USkinnedMeshComponent* Body = Source.LeaderPoseComponent.Get();
     if (!Body) Body = &Source;
     const UPhysicsAsset* Asset = Body->GetPhysicsAsset();
@@ -95,6 +193,24 @@ void GatherBodyShapes(USkeletalMeshComponent& Source, const TArray<FName>& Bones
         if (!Asset->SkeletalBodySetups.IsValidIndex(Index) || !Asset->SkeletalBodySetups[Index] || Body->GetBoneIndex(Name)==INDEX_NONE) continue;
         const FTransform Bone = Body->GetSocketTransform(Name,RTS_Component)*ToGarment;
         const auto& Geometry = Asset->SkeletalBodySetups[Index]->AggGeom;
+        for (const auto& Shape : Geometry.ConvexElems)
+        {
+            if (S.HullRanges.Num()>=12) break;
+            TArray<FPlane> Planes;
+            Shape.GetPlanes(Planes);
+            if (Planes.IsEmpty()) continue;
+            const uint32 First=S.HullPlanes.Num();
+            const auto Matrix=Bone.ToMatrixWithScale();
+            for (const auto& Plane:Planes)
+            {
+                const FPlane Local=Plane.TransformBy(Matrix);
+                S.HullPlanes.Emplace(Local.Y,Local.Z,Local.X,-Local.W*0.01);
+            }
+            S.HullRanges.Emplace(First,uint32(Planes.Num()),0u,0u);
+            FBox HullBox(ForceInit);
+            for (const FVector& V:Shape.VertexData) HullBox+=Bone.TransformPosition(V);
+            S.LayerContacts.BodyBounds.Add(HullBox);
+        }
         for (const auto& Shape : Geometry.SphylElems)
         {
             const FVector Half = Shape.Rotation.RotateVector(FVector::UpVector)*(Shape.Length*0.5f);
@@ -119,6 +235,19 @@ FVector ProjectGarment(FVector Point, FVector Animated, float Travel, const FNeD
         if (Distance<S.Starts[I].W)
             P+=Delta.GetSafeNormal(UE_SMALL_NUMBER,FVector3f(0,0,-1))*(S.Starts[I].W-Distance);
     }
+    for (const auto& Range:S.HullRanges)
+    {
+        float Nearest=-MAX_flt;
+        FVector3f Normal=FVector3f::ZeroVector;
+        for (uint32 J=Range.X;J<Range.X+Range.Y;++J)
+        {
+            const auto& Plane=S.HullPlanes[J];
+            const float D=(P|FVector3f(Plane))+Plane.W;
+            if (D>Nearest) { Nearest=D; Normal=FVector3f(Plane); }
+            if (D>=0.f) break;
+        }
+        if (Nearest<0.f) P-=Nearest*Normal;
+    }
     return UnrealVector(P);
 }
 }
@@ -140,17 +269,21 @@ void UNeDOClothComponent::RestoreGarment()
     if (Cloth->bHidSource && Binding && Source && Source->GetSkeletalMeshAsset()==Binding->BakedMesh)
         Source->ShowMaterialSection(Binding->MaterialSlot,Binding->BakedSection,true,0);
     if (Source) RemoveTickPrerequisiteComponent(Source);
+    for (const auto& Inner:Cloth->SupportLayers)
+        if (Inner.IsValid()) RemoveTickPrerequisiteComponent(Inner.Get());
     ClearMeshSection(0);
+    if (GetNumSections()>1) ClearMeshSection(1);
     Cloth.Reset();
 }
 void UNeDOClothComponent::EndPlay(const EEndPlayReason::Type Reason) { RestoreGarment(); Cloth.Reset(); Super::EndPlay(Reason); }
 int32 UNeDOClothComponent::GetCompletedSteps() const { return Cloth ? Cloth->Steps : 0; }
+int32 UNeDOClothComponent::GetDispatchedVertexCount() const { return Cloth ? Cloth->LastDispatchCount : 0; }
 
 bool UNeDOClothComponent::ResetCloth()
 {
     RestoreGarment();
     auto Fail=[&](const TCHAR* Why){UE_LOG(LogNeDOCloth,Warning,TEXT("%s: %s"),*GetPathName(),Why);return false;};
-    if(!CanRunNeDOOnCurrentRHI()) return Fail(TEXT("NeDO requires SM5 compute, mobile Vulkan or iOS Metal"));
+    if(!CanRunNeDOOnCurrentRHI()) return Fail(TEXT("NeDO requires native FP16 inference on a supported compute RHI"));
     TUniquePtr<FNeDOClothState> New=MakeUnique<FNeDOClothState>();
     auto& S=*New;
     S.Topology->Weights=LoadNeDOWeights();
@@ -176,7 +309,12 @@ bool UNeDOClothComponent::ResetCloth()
             }
         }
         if (!Source || !GarmentBinding->Matches(*Source) || !Source->IsMaterialSectionShown(GarmentBinding->MaterialSlot,0))
-            return Fail(TEXT("Expected a baked garment section with its own visible material slot on this actor"));
+            return Fail(TEXT("Rebake the complete garment material element and verify that its slot is visible on this actor"));
+        TInlineComponentArray<UNeDOClothComponent*> Simulations(GetOwner());
+        for (const auto* Other:Simulations)
+            if (Other!=this && Other->Cloth && Other->Cloth->Source==Source && Other->Cloth->Binding.IsValid() &&
+                Other->Cloth->Binding->MaterialSlot==GarmentBinding->MaterialSlot)
+                return Fail(TEXT("Another NeDO component already drives this garment material element"));
         for (const auto& V : GarmentBinding->Vertices)
         {
             S.RenderVertices.Add(FVector(V.Position));
@@ -212,13 +350,14 @@ bool UNeDOClothComponent::ResetCloth()
     }
     else MakeCape(S.RenderVertices,S.Triangles,UV);
     if(S.RenderVertices.IsEmpty() || S.RenderVertices.Num()>65536 || S.Triangles.Num()<3) return Fail(TEXT("Invalid cape geometry"));
-    TMap<FIntVector,int32> Weld;
+    const TArray<int32> WeldGroups=Source ? NeDOGarmentWeldGroups(S.RenderVertices,S.Triangles) : TArray<int32>();
+    TMap<FIntVector4,int32> Weld;
     TArray<TMap<int32,float>> Springs;
     TArray<float> Mass;
     double Top=-DBL_MAX, Bottom=DBL_MAX;
     for(FVector P:S.RenderVertices)
     {
-        const FIntVector Key(FMath::RoundToInt(P.X*1000),FMath::RoundToInt(P.Y*1000),FMath::RoundToInt(P.Z*1000));
+        const FIntVector4 Key(FMath::RoundToInt(P.X*1000),FMath::RoundToInt(P.Y*1000),FMath::RoundToInt(P.Z*1000),Source ? WeldGroups[S.RenderToSim.Num()] : 0);
         int32* Found=Weld.Find(Key);
         if(Found){S.RenderToSim.Add(*Found);continue;}
         int32 I=S.Rest.Add(P); Weld.Add(Key,I);
@@ -226,7 +365,7 @@ bool UNeDOClothComponent::ResetCloth()
         S.RenderToSim.Add(I); Top=FMath::Max(Top,P.Z); Bottom=FMath::Min(Bottom,P.Z);
     }
     const int32 N=S.Rest.Num();
-    if(N>MaxNodes) return Fail(TEXT("Cape exceeds the single-layer prototype limit of 8192 welded vertices"));
+    if(N>MaxNodes) return Fail(TEXT("Section exceeds the solver limit of 8192 welded vertices"));
     Springs.SetNum(N); Mass.SetNumZeroed(N);
     TMap<FIntPoint,int32> Opposite;
     auto AddEdge=[&](int32 A,int32 B,int32 C)
@@ -283,9 +422,15 @@ bool UNeDOClothComponent::ResetCloth()
             return Fail(TEXT("Cannot attach the simulated surface to its garment component"));
         SetRelativeTransform(FTransform::Identity);
         AddTickPrerequisiteComponent(Source);
+        S.LayerSurface.Build(S.Triangles,S.RenderToSim,N);
+        S.Cage=FNeDOLayerCage::Match(*GarmentBinding,S.DualCage);
         S.RenderVertices=S.Skin;
         S.DisplayTangents=Tangents;
-        SetMaterial(0,Source->GetMaterial(GarmentBinding->MaterialSlot));
+        UMaterialInterface* SourceMaterial = Source->GetMaterial(GarmentBinding->MaterialSlot);
+        const auto& Materials = GarmentBinding->BakedMesh->GetMaterials();
+        S.bWriteMotionVectors = GarmentBinding->MotionVectorMaterial && Materials.IsValidIndex(GarmentBinding->MaterialSlot) &&
+            SourceMaterial == Materials[GarmentBinding->MaterialSlot].MaterialInterface;
+        SetMaterial(0, S.bWriteMotionVectors ? GarmentBinding->MotionVectorMaterial.Get() : SourceMaterial);
     }
     S.SubmittedTransform=GetComponentTransform();
     S.Normals.SetNumZeroed(S.RenderVertices.Num());
@@ -296,12 +441,302 @@ bool UNeDOClothComponent::ResetCloth()
     SetMeshSectionVisible(0,!Source);
     if(!Source && CapeMesh && !GetMaterial(0)) SetMaterial(0,CapeMesh->GetMaterial(CapeMesh->GetRenderData()->LODResources[0].Sections[0].MaterialIndex));
     Cloth=MoveTemp(New);
+    if (Source && bEnableLayerContacts && GetOwner())
+    {
+        TInlineComponentArray<UNeDOClothComponent*> Components(GetOwner());
+        for (auto* Other:Components)
+        {
+            if (Other==this || !Other->GarmentBinding || !Other->bEnableLayerContacts ||
+                Other->GarmentBinding->MaterialSlot!=GarmentBinding->MaterialSlot) continue;
+            const bool IsFollower=GarmentLayerOrder!=Other->GarmentLayerOrder ?
+                GarmentLayerOrder<Other->GarmentLayerOrder : GetFName().LexicalLess(Other->GetFName());
+            auto* Follower=IsFollower ? this : Other;
+            auto* Support=IsFollower ? Other : this;
+            if (Follower->Cloth && !Follower->Cloth->SupportLayers.Contains(Support))
+            {
+                Follower->AddTickPrerequisiteComponent(Support);
+                Follower->Cloth->SupportLayers.Add(Support);
+            }
+        }
+    }
     SetComponentTickEnabled(true);
     return true;
 }
 
+void UNeDOClothComponent::UpdateDisplayedSection(const TArray<FVector>& Points, const TArray<FVector>& Normals, const TArray<FProcMeshTangent>& Tangents)
+{
+    auto& S = *Cloth;
+    if (!S.bWriteMotionVectors)
+    {
+        UpdateMeshSection(0, Points, Normals, {}, {}, Tangents);
+        return;
+    }
+    const auto& Previous = GetProcMeshSection(0)->ProcVertexBuffer;
+    const bool bContinuous = S.bHidSource && S.LastDisplayFrame == GFrameCounter - 1 && Previous.Num() == Points.Num();
+    S.MotionXY.SetNumUninitialized(Points.Num());
+    S.MotionZ.SetNumUninitialized(Points.Num());
+    for (int32 I = 0; I < Points.Num(); ++I)
+    {
+        // The velocity pass already applies the previous primitive transform to the current local point.
+        const FVector Delta = bContinuous ? S.LastDisplayTransform.TransformVector(Previous[I].Position - Points[I]) : FVector::ZeroVector;
+        S.MotionXY[I] = FVector2D(Delta.X, Delta.Y);
+        S.MotionZ[I] = FVector2D(Delta.Z, 0);
+    }
+    UpdateMeshSection(0, Points, Normals, {}, {}, S.MotionXY, S.MotionZ, {}, Tangents);
+    S.LastDisplayTransform = GetComponentTransform();
+    S.LastDisplayFrame = GFrameCounter;
+}
+
+bool UNeDOClothComponent::DisplayLayerCage()
+{
+    auto& S=*Cloth;
+    if (!S.Cage || !bEnableLayerContacts || !FMath::IsNearlyEqual(LayerThicknessCm,0.15f) || !GetOwner()) return false;
+    int Layout=2;
+    const UNeDOClothComponent* Driver=this;
+    if (!S.DualCage)
+    {
+        UNeDOClothComponent* Partner=nullptr;
+        TInlineComponentArray<UNeDOClothComponent*> Components(GetOwner());
+        for (auto* Other:Components)
+        {
+            if (Other==this || !Other->Cloth || !Other->GarmentBinding || !Other->bEnableLayerContacts ||
+                Other->LayerThicknessCm<=0 || Other->GarmentBinding->MaterialSlot!=GarmentBinding->MaterialSlot) continue;
+            const auto& OS=*Other->Cloth;
+            if (!OS.Source.IsValid() || !OS.Source->IsVisible() || OS.Source->bHiddenInGame || OS.Source->GetPredictedLODLevel()!=0) continue;
+            if (Partner || OS.Cage!=S.Cage || OS.DualCage || !FMath::IsNearlyEqual(Other->LayerThicknessCm,0.15f) ||
+                OS.Source->GetAttachParent()!=S.Source->GetAttachParent()) return false;
+            const FTransform Relative=Other->GetComponentTransform().GetRelativeTransform(GetComponentTransform());
+            if (!Relative.GetTranslation().IsNearlyZero(.1) || !Relative.GetRotation().Equals(FQuat::Identity,.001) ||
+                !Relative.GetScale3D().Equals(FVector::OneVector,.08)) return false;
+            Partner=Other;
+        }
+        if (!Partner) return false;
+        const bool Inner=GarmentLayerOrder!=Partner->GarmentLayerOrder ? GarmentLayerOrder<Partner->GarmentLayerOrder :
+            GetFName().LexicalLess(Partner->GetFName());
+        Layout=Inner ? 0 : 1;
+        if (Inner)
+        {
+            Driver=Partner;
+            if (!S.SupportLayers.Contains(Partner)) { AddTickPrerequisiteComponent(Partner); S.SupportLayers.Add(Partner); }
+        }
+    }
+    TRACE_CPUPROFILER_EVENT_SCOPE(NeDOLayerContacts);
+    SCOPE_CYCLE_COUNTER(STAT_NeDOLayerContacts);
+    const auto* Cage=S.Cage;
+    if (Driver==this)
+    {
+        if (S.CageLayout==0) return false;
+        // The two plies are bonded. The outer layer's bone-blended NeDO output drives the common cage.
+        const int Offset=S.DualCage ? Cage->SourceCount : 0;
+        Cage->Fit(MakeArrayView(S.RenderVertices).Slice(Offset,Cage->SourceCount),S.CagePose,[&](int I,FVector P)
+        {
+            const int R=I+Offset,Node=S.RenderToSim[R];
+            const float Influence=S.VertexInfluences.IsEmpty() ? S.CachedInfluence : S.VertexInfluences[R];
+            if (S.Topology->InitialNodes[Node].PositionPin.W>0 || Influence>=1.f-UE_SMALL_NUMBER)
+                return (S.Skin[R]-P)*0.08;
+            const FVector Target=S.Skin[R]+(P-S.Skin[R]).GetClampedToMaxSize(S.TravelCm[Node]);
+            FVector Result=Target;
+            for (int H=0;H<S.HullRanges.Num();++H)
+            {
+                if (!S.LayerContacts.BodyBounds[H].IsInsideOrOn(Result)) continue;
+                const auto Range=S.HullRanges[H];
+                const FVector3f Q=SolverVector(Result);
+                float Nearest=-MAX_flt; FVector3f Normal=FVector3f::ZeroVector;
+                for (uint32 J=Range.X;J<Range.X+Range.Y;++J)
+                {
+                    const auto& Plane=S.HullPlanes[J];
+                    const float Depth=(Q|FVector3f(Plane))+Plane.W;
+                    if (Depth>Nearest) { Nearest=Depth; Normal=FVector3f(Plane); }
+                    if (Depth>.001f) break;
+                }
+                if (Nearest<.001f) Result+=UnrealVector((.001f-Nearest)*Normal);
+            }
+            return Result-P;
+        });
+    }
+    const auto& Pose=Driver->Cloth->CagePose;
+    if (Pose.IsEmpty()) return false;
+    if (Driver!=this) S.Steps=Driver->Cloth->Steps;
+    if (S.CageLayout!=Layout)
+    {
+        if (!S.SharedLayout.IsSet()) S.SharedLayout=*GetProcMeshSection(0);
+        FProcMeshSection Section;
+        if (Layout!=1) Cage->AppendLayout(Section,*GarmentBinding,0,0);
+        if (Layout!=0) Cage->AppendLayout(Section,*GarmentBinding,1,S.DualCage ? Cage->SourceCount : 0);
+        S.LastDisplayFrame=MAX_uint64;
+        SetProcMeshSection(0,Section);
+        if (GetNumSections()>1) ClearMeshSection(1);
+        S.ContactCorners.Reset(); S.LastLayerPoints.Reset(); S.LayerContacts.bBuilt=false;
+        S.CageLayout=Layout;
+    }
+    const FTransform Local=Driver->GetComponentTransform().GetRelativeTransform(GetComponentTransform());
+    S.CagePoints.Reset();
+    if (Layout!=1) Cage->AppendPose(S.CagePoints,0,Pose,Local);
+    if (Layout!=0) Cage->AppendPose(S.CagePoints,1,Pose,Local);
+    auto* Section=GetProcMeshSection(0);
+    const auto& Ids=Section->ProcIndexBuffer;
+    S.CageNormals.Init(FVector::ZeroVector,S.CagePoints.Num());
+    S.CageTangents.SetNum(S.CagePoints.Num());
+    for (auto& T:S.CageTangents) T.TangentX=FVector::ZeroVector;
+    for (int J=0;J<Ids.Num();J+=3)
+    {
+        const int A=Ids[J],B=Ids[J+1],C=Ids[J+2];
+        const FVector AB=S.CagePoints[B]-S.CagePoints[A],AC=S.CagePoints[C]-S.CagePoints[A];
+        const FVector N=AC^AB;
+        const FVector2D U=Section->ProcVertexBuffer[B].UV0-Section->ProcVertexBuffer[A].UV0;
+        const FVector2D V=Section->ProcVertexBuffer[C].UV0-Section->ProcVertexBuffer[A].UV0;
+        const double Det=U.X*V.Y-U.Y*V.X;
+        const FVector T=FMath::Abs(Det)>UE_SMALL_NUMBER ? (AB*V.Y-AC*U.Y)/Det : FVector::ZeroVector;
+        for (int I:{A,B,C}) { S.CageNormals[I]+=N; S.CageTangents[I].TangentX+=T; }
+    }
+    for (int I=0;I<S.CagePoints.Num();++I)
+    {
+        auto& N=S.CageNormals[I]; N.Normalize();
+        auto& T=S.CageTangents[I]; T.TangentX=(T.TangentX-N*(T.TangentX|N)).GetSafeNormal();
+        T.bFlipTangentY=Section->ProcVertexBuffer[I].Tangent.bFlipTangentY;
+    }
+    UpdateDisplayedSection(S.CagePoints,S.CageNormals,S.CageTangents);
+    return true;
+}
+
+void UNeDOClothComponent::ResolveGarmentLayers()
+{
+    auto& S=*Cloth;
+    S.ContactCorners.Reset(); S.LayerContacts.ExtraSupport.Reset();
+    TInlineComponentArray<UNeDOClothComponent*> Components(GetOwner());
+    TArray<UNeDOClothComponent*,TInlineAllocator<4>> Supports;
+    for (auto* C:Components)
+    {
+        if (C==this || !C->Cloth || !C->bEnableLayerContacts || C->LayerThicknessCm<=0.f ||
+            !C->GarmentBinding || !C->Cloth->bGarment || C->GarmentBinding->MaterialSlot!=GarmentBinding->MaterialSlot) continue;
+        if (C->GarmentLayerOrder<GarmentLayerOrder ||
+            (C->GarmentLayerOrder==GarmentLayerOrder && !GetFName().LexicalLess(C->GetFName()))) continue;
+        Supports.Add(C);
+        if (!S.SupportLayers.Contains(C)) { AddTickPrerequisiteComponent(C); S.SupportLayers.Add(C); }
+    }
+    double MaxOtherTravel=GarmentTravelCm;
+    for (const auto* C:Supports) MaxOtherTravel=FMath::Max(MaxOtherTravel,double(C->GarmentTravelCm));
+    const double Reach=FMath::Max(double(LayerThicknessCm),MaxOtherTravel+GarmentTravelCm+LayerThicknessCm);
+    if (S.ContactReach!=Reach) { S.ContactReach=Reach; S.LayerContacts.bBuilt=false; }
+    for (int I=S.SupportLayers.Num()-1;I>=0;--I)
+    {
+        auto* Previous=S.SupportLayers[I].Get();
+        if (Previous && Supports.Contains(Previous)) continue;
+        if (Previous) RemoveTickPrerequisiteComponent(Previous);
+        S.SupportLayers.RemoveAtSwap(I);
+    }
+    const int32 Count=S.Rest.Num();
+    const bool First=S.LastLayerPoints.Num()!=Count;
+    Swap(S.PreviousLayerPoints,S.LastLayerPoints);
+    S.LastLayerPoints.SetNumUninitialized(Count);
+    if (First) S.PreviousLayerPoints.SetNumUninitialized(Count);
+    const auto Transform=GetComponentTransform();
+    S.PreviousLayerTransform=First ? Transform : S.LastLayerTransform;
+    for (int I=0;I<Count;++I)
+    {
+        const int R=S.Representatives[I];
+        S.LastLayerPoints[I]=S.RenderVertices[R];
+        if (First) S.PreviousLayerPoints[I]=S.Skin[R];
+    }
+    if (S.LayerSurface.IslandCount>1 || !Supports.IsEmpty())
+    {
+        S.LayerContacts.BodyPlanes.Reset(S.HullPlanes.Num());
+        S.LayerContacts.BodyRanges.Reset(S.HullRanges.Num());
+        for (const auto& Plane:S.HullPlanes) S.LayerContacts.BodyPlanes.Emplace(Plane.Z,Plane.X,Plane.Y,Plane.W*100.);
+        for (const auto& Range:S.HullRanges) S.LayerContacts.BodyRanges.Emplace(Range.X,Range.Y);
+        TArray<float> ContactMobility;
+        for (int I=0;I<Count;++I)
+        {
+            float Weight=S.VertexInfluences.IsEmpty() ? S.CachedInfluence : S.VertexInfluences[S.Representatives[I]];
+            ContactMobility.Add(S.Topology->InitialNodes[I].PositionPin.W>0 || Weight>=1.f-UE_SMALL_NUMBER ? 0.f : 1.f);
+        }
+        S.LayerContacts.OriginalPinDepth.Init(0.f,Count*S.LayerContacts.BodyRanges.Num());
+        for (int I=0;I<Count;++I) if (ContactMobility[I]==0.f)
+        {
+            const FVector Skin=S.Skin[S.Representatives[I]];
+            for (int H=0;H<S.LayerContacts.BodyRanges.Num();++H)
+            {
+                const auto Range=S.LayerContacts.BodyRanges[H];
+                double Nearest=-DBL_MAX;
+                for (int J=Range.X;J<Range.X+Range.Y;++J)
+                {
+                    const auto& P=S.LayerContacts.BodyPlanes[J];
+                    Nearest=FMath::Max(Nearest,Skin.X*P.X+Skin.Y*P.Y+Skin.Z*P.Z+P.W);
+                    if (Nearest>0.) break;
+                }
+                S.LayerContacts.OriginalPinDepth[I*S.LayerContacts.BodyRanges.Num()+H]=FMath::Max(0.,-Nearest);
+            }
+        }
+        TArray<FVector> CurrentSkin;
+        CurrentSkin.Reserve(Count);
+        for (int R:S.Representatives) CurrentSkin.Add(S.Skin[R]);
+        // A single-component element needs no copy of its topology.
+        if (Supports.IsEmpty())
+        {
+            if (!S.ContactPartners.IsEmpty()) { S.ContactPartners.Reset(); S.LayerContacts.bBuilt=false; }
+            ResolveNeDOLayers(S.LayerSurface,S.PreviousLayerPoints,S.LastLayerPoints,ContactMobility,LayerThicknessCm,
+                S.LayerContacts,S.Rest,Reach,CurrentSkin);
+        }
+        else
+        {
+            FNeDOLayerSurface Combined=S.LayerSurface;
+            TArray<FVector> Reference=S.Rest;
+            TArray<FGuid> Partners;
+            TArray<FVector> Previous=S.PreviousLayerPoints, Points=S.LastLayerPoints;
+            for (auto* C:Supports)
+            {
+                const auto& Other=*C->Cloth;
+                const auto* SupportSource=Other.Source.Get();
+                if (!SupportSource || !SupportSource->IsVisible() || SupportSource->bHiddenInGame || SupportSource->GetPredictedLODLevel()!=0) continue;
+                const bool HasDisplay=Other.bHidSource && Other.LastLayerPoints.Num()==Other.Rest.Num();
+                Partners.Add(Other.LayerRevision);
+                const int32 Base=Points.Num();
+                const FTransform ToThis=C->GetComponentTransform().GetRelativeTransform(Transform);
+                const FTransform OldToThis=Other.PreviousLayerTransform.GetRelativeTransform(First ? Transform : S.PreviousLayerTransform);
+                const bool UseCorners=HasDisplay && Other.ContactCorners.Num()==3*Other.LayerSurface.Faces.Num();
+                if (UseCorners) for (auto T:Other.LayerContacts.Bridges) for (int K=0;K<3;++K)
+                    S.LayerContacts.ExtraSupport.Add(ToThis.TransformPosition(Other.ContactCorners[T[K]]));
+                const int Num=UseCorners ? Other.ContactCorners.Num() : Other.Rest.Num();
+                for (int I=0;I<Num;++I)
+                {
+                    const int Node=UseCorners ? Other.LayerSurface.Faces[I/3][I%3] : I;
+                    Reference.Add(ToThis.TransformPosition(Other.Rest[Node]));
+                    const FVector P=UseCorners ? Other.ContactCorners[I] :
+                        (HasDisplay ? Other.LastLayerPoints[Node] : Other.Skin[Other.Representatives[Node]]);
+                    Points.Add(ToThis.TransformPosition(P));
+                    Previous.Add(HasDisplay && !UseCorners ? OldToThis.TransformPosition(Other.PreviousLayerPoints[Node]) : Points.Last());
+                    ContactMobility.Add(0.f);
+                    CurrentSkin.Add(Points.Last());
+                }
+                for (int F=0;F<Other.LayerSurface.Faces.Num();++F)
+                {
+                    const auto Face=UseCorners ? FIntVector(3*F,3*F+1,3*F+2) : Other.LayerSurface.Faces[F];
+                    Combined.Faces.Add(Face+FIntVector(Base));
+                    Combined.Islands.Add(Base);
+                }
+                ++Combined.IslandCount;
+            }
+            if (Partners!=S.ContactPartners || S.ContactPointCount!=Points.Num()) { S.ContactPartners=Partners; S.ContactPointCount=Points.Num(); S.LayerContacts.bBuilt=false; }
+            ResolveNeDOLayers(Combined,Previous,Points,ContactMobility,LayerThicknessCm,S.LayerContacts,Reference,Reach,CurrentSkin,Count);
+            for (int I=0;I<Count;++I) S.LastLayerPoints[I]=Points[I];
+        }
+        if (S.LayerContacts.Sweep.bIntersectingReference && S.LayerContacts.FittedCorners.Num()>=3*S.LayerSurface.Faces.Num())
+            S.ContactCorners.Append(S.LayerContacts.FittedCorners.GetData(),3*S.LayerSurface.Faces.Num());
+        TArray<FVector> Delta;
+        for (int I=0;I<Count;++I) Delta.Add(S.LastLayerPoints[I]-S.RenderVertices[S.Representatives[I]]);
+        for (int R=0;R<S.RenderVertices.Num();++R)
+        {
+            const int I=S.RenderToSim[R];
+            if (S.LayerContacts.Sweep.bIntersectingReference || (ContactMobility[I]>0 && (S.VertexInfluences.IsEmpty() || S.VertexInfluences[R]<1.f-UE_SMALL_NUMBER))) S.RenderVertices[R]+=Delta[I];
+        }
+    }
+    S.LastLayerTransform=Transform;
+}
+
 void UNeDOClothComponent::TickComponent(float DeltaTime,ELevelTick TickType,FActorComponentTickFunction* TickFunction)
 {
+    TRACE_CPUPROFILER_EVENT_SCOPE(NeDOClothTick);
+    SCOPE_CYCLE_COUNTER(STAT_NeDOClothTick);
     Super::TickComponent(DeltaTime,TickType,TickFunction);
     if(!Cloth) return;
     auto& S=*Cloth;
@@ -318,6 +753,7 @@ void UNeDOClothComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAct
         {
             if (S.bHidSource) Source->ShowMaterialSection(GarmentBinding->MaterialSlot,GarmentBinding->SectionIndex,true,0);
             SetMeshSectionVisible(0,false);
+            if (GetNumSections()>1) SetMeshSectionVisible(1,false);
             S.bHidSource=false;
             S.Accumulator=0;
             S.bResumeWithFreshPose=true;
@@ -326,6 +762,31 @@ void UNeDOClothComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAct
         if (S.bResumeWithFreshPose) { ResetCloth(); return; }
         if (!GarmentBinding->Skin(*Source,S.Skin)) { RestoreGarment(); return; }
         GatherBodyShapes(*Source,CollisionBones,S);
+        const float DefaultInfluence = FMath::Clamp(BoneInfluence,0.f,1.f);
+        if (DefaultInfluence != S.CachedInfluence || S.CachedCompact!=bCompactBoneRegion || !S.CachedOverrides.OrderIndependentCompareEqual(BoneInfluenceOverrides))
+        {
+            S.CachedInfluence = DefaultInfluence;
+            S.CachedOverrides = BoneInfluenceOverrides;
+            S.VertexInfluences.Reset();
+            if (!BoneInfluenceOverrides.IsEmpty())
+            {
+                const auto& Skeleton = GarmentBinding->BakedMesh->GetRefSkeleton();
+                for (const auto& Vert : GarmentBinding->Vertices)
+                {
+                    double Weighted=0.,WeightSum=0.;
+                    for (int32 J=Vert.InfluenceStart; J<Vert.InfluenceStart+Vert.InfluenceCount; ++J)
+                    {
+                        const float* Override = BoneInfluenceOverrides.Find(Skeleton.GetBoneName(GarmentBinding->Bones[J]));
+                        const double W=GarmentBinding->Weights[J];
+                        WeightSum+=W;
+                        Weighted+=W*(Override ? FMath::Clamp(*Override,0.f,1.f) : DefaultInfluence);
+                    }
+                    S.VertexInfluences.Add(WeightSum>0. ? float(FMath::Clamp(Weighted/WeightSum,0.,1.)) : DefaultInfluence);
+                }
+            }
+            S.CachedCompact=bCompactBoneRegion;
+            RebuildBoneRegion(S);
+        }
     }
     S.Accumulator=FMath::Min(S.Accumulator+DeltaTime,4.0*NominalStep);
     const FTransform Transform=GetComponentTransform();
@@ -342,29 +803,42 @@ void UNeDOClothComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAct
         if (Latest) S.DisplayJob=Latest;
         else Latest=S.DisplayJob;
     }
-    if(Latest)
+    if(Latest || (S.bGarment && (S.GPUToWeld.IsEmpty() || (bEnableLayerContacts && LayerThicknessCm>0) || S.CageLayout!=INDEX_NONE)))
     {
-        for(const FVector4f& P:Latest->Positions)
+        if (Latest)
         {
-            if(P.W==0 || P.ContainsNaN() || FVector3f(P).SizeSquared()>1e6f)
-            {UE_LOG(LogNeDOCloth,Error,TEXT("Invalid GPU cloth result"));RestoreGarment();Cloth.Reset();return;}
+            for (const FVector4f& P:Latest->Positions)
+            {
+                if(P.W==0 || P.ContainsNaN() || FVector3f(P).SizeSquared()>1e6f)
+                {UE_LOG(LogNeDOCloth,Error,TEXT("Invalid GPU cloth result"));RestoreGarment();Cloth.Reset();return;}
+            }
         }
-        S.Steps=Latest->Step;
-        FTransform DisplayFrame;
-        DisplayFrame.Blend(Transform,Latest->Transform,MotionInfluence);
+        FTransform DisplayFrame=Transform;
+        if (Latest)
+        {
+            S.Steps=Latest->Step;
+            DisplayFrame.Blend(Transform,Latest->Transform,MotionInfluence);
+        }
         for(int32 I=0;I<S.RenderVertices.Num();++I)
         {
             const int32 V=S.RenderToSim[I];
-            if(S.Topology->InitialNodes[V].PositionPin.W>0)
+            const int GPU=S.bGarment ? S.WeldToGPU[V] : V;
+            if(!Latest || GPU==INDEX_NONE || S.Topology->InitialNodes[V].PositionPin.W>0)
             {
                 S.RenderVertices[I]=S.bGarment ? S.Skin[I] : S.Rest[V];
                 continue;
             }
             // The torso can move between GPU submission and display. Keep the visible surface outside its current pose.
-            FVector Point=Transform.InverseTransformPosition(DisplayFrame.TransformPosition(UnrealVector(FVector3f(Latest->Positions[V]))));
+            FVector Point=Transform.InverseTransformPosition(DisplayFrame.TransformPosition(UnrealVector(FVector3f(Latest->Positions[GPU]))));
             if (S.bGarment)
             {
-                S.RenderVertices[I]=ProjectGarment(Point,S.Skin[I],S.TravelCm[V],S);
+                const float Influence = S.VertexInfluences.IsEmpty() ? S.CachedInfluence : S.VertexInfluences[I];
+                if (Influence >= 1.f - UE_SMALL_NUMBER) S.RenderVertices[I]=S.Skin[I];
+                else
+                {
+                    const FVector Bounded = (Point-S.Skin[I]).GetClampedToMaxSize(S.TravelCm[V]);
+                    S.RenderVertices[I]=ProjectGarment(S.Skin[I]+Bounded*(1.f-Influence),S.Skin[I],S.TravelCm[V],S);
+                }
                 continue;
             }
             FVector Offset=Point-BodyCenterCm;
@@ -378,34 +852,106 @@ void UNeDOClothComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAct
             }
             S.RenderVertices[I]=Point;
         }
-        for(auto& Normal:S.Normals) Normal=FVector::ZeroVector;
-        for(int32 I=0;I<S.Triangles.Num();I+=3)
+        const bool Caged=S.bGarment && DisplayLayerCage();
+        if (!Caged)
         {
-            int32 A=S.Triangles[I],B=S.Triangles[I+1],C=S.Triangles[I+2];
-            FVector Normal=FVector::CrossProduct(S.RenderVertices[C]-S.RenderVertices[A],S.RenderVertices[B]-S.RenderVertices[A]);
-            S.Normals[A]+=Normal; S.Normals[B]+=Normal; S.Normals[C]+=Normal;
-        }
-        for(auto& Normal:S.Normals) Normal.Normalize();
-        if (S.bGarment)
-        {
-            for (auto& T : S.DisplayTangents) T.TangentX=FVector::ZeroVector;
-            const auto& Verts=GarmentBinding->Vertices;
-            for (int32 I=0; I<S.Triangles.Num(); I+=3)
+            if (S.CageLayout==0) { ResetCloth(); return; }
+            if (S.CageLayout!=INDEX_NONE)
             {
-                const int32 A=S.Triangles[I], B=S.Triangles[I+1], C=S.Triangles[I+2];
-                const FVector2f U=Verts[B].UV0-Verts[A].UV0, V=Verts[C].UV0-Verts[A].UV0;
-                const float Det=U.X*V.Y-U.Y*V.X;
-                if (FMath::Abs(Det)<UE_SMALL_NUMBER) continue;
-                const FVector T=((S.RenderVertices[B]-S.RenderVertices[A])*V.Y-(S.RenderVertices[C]-S.RenderVertices[A])*U.Y)/Det;
-                for (int32 Id : {A,B,C}) S.DisplayTangents[Id].TangentX+=T;
+                S.LastDisplayFrame=MAX_uint64;
+                SetProcMeshSection(0,S.SharedLayout.GetValue());
+                S.SharedLayout.Reset(); S.CageLayout=INDEX_NONE; S.CagePose.Reset();
+                SetMeshSectionVisible(0,true);
             }
-            for (int32 I=0; I<S.DisplayTangents.Num(); ++I)
+            if (S.bGarment)
             {
-                FVector& T=S.DisplayTangents[I].TangentX;
-                T=(T-S.Normals[I]*FVector::DotProduct(T,S.Normals[I])).GetSafeNormal(UE_SMALL_NUMBER,FVector(Verts[I].Tangent));
+                if (bEnableLayerContacts && LayerThicknessCm>0.f) ResolveGarmentLayers();
+                else { S.LastLayerPoints.Reset(); S.ContactCorners.Reset(); }
+            }
+            for(auto& Normal:S.Normals) Normal=FVector::ZeroVector;
+            for(int32 I=0;I<S.Triangles.Num();I+=3)
+            {
+                int32 A=S.Triangles[I],B=S.Triangles[I+1],C=S.Triangles[I+2];
+                FVector Normal=FVector::CrossProduct(S.RenderVertices[C]-S.RenderVertices[A],S.RenderVertices[B]-S.RenderVertices[A]);
+                S.Normals[A]+=Normal; S.Normals[B]+=Normal; S.Normals[C]+=Normal;
+            }
+            for(auto& Normal:S.Normals) Normal.Normalize();
+            if (S.bGarment)
+            {
+                for (auto& T : S.DisplayTangents) T.TangentX=FVector::ZeroVector;
+                const auto& Verts=GarmentBinding->Vertices;
+                for (int32 I=0; I<S.Triangles.Num(); I+=3)
+                {
+                    const int32 A=S.Triangles[I], B=S.Triangles[I+1], C=S.Triangles[I+2];
+                    const FVector2f U=Verts[B].UV0-Verts[A].UV0, V=Verts[C].UV0-Verts[A].UV0;
+                    const float Det=U.X*V.Y-U.Y*V.X;
+                    if (FMath::Abs(Det)<UE_SMALL_NUMBER) continue;
+                    const FVector T=((S.RenderVertices[B]-S.RenderVertices[A])*V.Y-(S.RenderVertices[C]-S.RenderVertices[A])*U.Y)/Det;
+                    for (int32 Id : {A,B,C}) S.DisplayTangents[Id].TangentX+=T;
+                }
+                for (int32 I=0; I<S.DisplayTangents.Num(); ++I)
+                {
+                    FVector& T=S.DisplayTangents[I].TangentX;
+                    T=(T-S.Normals[I]*FVector::DotProduct(T,S.Normals[I])).GetSafeNormal(UE_SMALL_NUMBER,FVector(Verts[I].Tangent));
+                }
+            }
+            if (!S.ContactCorners.IsEmpty())
+            {
+                if (!S.SharedLayout.IsSet())
+                {
+                    S.SharedLayout=*GetProcMeshSection(0);
+                    FProcMeshSection Split;
+                    const auto& Original=S.SharedLayout.GetValue();
+                    for (uint32 Index:Original.ProcIndexBuffer)
+                    {
+                        Split.ProcIndexBuffer.Add(Split.ProcVertexBuffer.Num());
+                        Split.ProcVertexBuffer.Add(Original.ProcVertexBuffer[Index]);
+                    }
+                    Split.SectionLocalBox=Original.SectionLocalBox;
+                    S.LastDisplayFrame=MAX_uint64;
+                    SetProcMeshSection(0,Split);
+                }
+                TArray<FVector> Points,Normals;
+                TArray<FProcMeshTangent> Tangents;
+                Points.Reserve(S.Triangles.Num()); Normals.Reserve(S.Triangles.Num()); Tangents.Reserve(S.Triangles.Num());
+                for (int R:S.Triangles)
+                {
+                    Points.Add(S.RenderVertices[R]); Normals.Add(S.Normals[R]); Tangents.Add(S.DisplayTangents[R]);
+                }
+                for (int F=0;F<S.LayerSurface.RenderFaces.Num();++F)
+                {
+                    const int Corner=3*S.LayerSurface.RenderFaces[F];
+                    for (int K=0;K<3;++K) Points[Corner+K]=S.ContactCorners[3*F+K];
+                }
+                UpdateDisplayedSection(Points,Normals,Tangents);
+                if (!S.LayerContacts.Bridges.IsEmpty())
+                {
+                    FProcMeshSection Seam;
+                    const auto& Primary=GetProcMeshSection(0)->ProcVertexBuffer;
+                    for (auto T:S.LayerContacts.Bridges) for (int K=0;K<3;++K)
+                    {
+                        const int Corner=T[K],R=3*S.LayerSurface.RenderFaces[Corner/3]+Corner%3;
+                        Seam.ProcIndexBuffer.Add(Seam.ProcVertexBuffer.Num());
+                        Seam.ProcVertexBuffer.Add(Primary[R]);
+                        Seam.SectionLocalBox+=Primary[R].Position;
+                    }
+                    if (GetMaterial(1)!=GetMaterial(0)) SetMaterial(1,GetMaterial(0));
+                    SetProcMeshSection(1,Seam);
+                }
+                else if (GetNumSections()>1) ClearMeshSection(1);
+            }
+            else
+            {
+                if (S.SharedLayout.IsSet())
+                {
+                    S.LastDisplayFrame=MAX_uint64;
+                    SetProcMeshSection(0,S.SharedLayout.GetValue()); S.SharedLayout.Reset();
+                    SetMeshSectionVisible(0,true);
+                    if (GetNumSections()>1) ClearMeshSection(1);
+                }
+                UpdateDisplayedSection(S.RenderVertices,S.Normals,S.DisplayTangents);
             }
         }
-        UpdateMeshSection(0,S.RenderVertices,S.Normals,{},{},S.DisplayTangents);
         if (S.bGarment && !S.bHidSource)
         {
             S.Source->ShowMaterialSection(GarmentBinding->MaterialSlot,GarmentBinding->SectionIndex,false,0);
@@ -413,6 +959,8 @@ void UNeDOClothComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAct
             S.bHidSource=true;
         }
     }
+    // The lining displays the solved cage of its driver.
+    if (S.CageLayout==0 || (S.bGarment && S.GPUToWeld.IsEmpty())) { S.LastDispatchCount=0; S.Accumulator=0; S.SubmittedTransform=Transform; return; }
     const int32 Count=FMath::FloorToInt(S.Accumulator/NominalStep);
     if(Count==0) return;
     const FTransform StartTransform=S.SubmittedTransform;
@@ -435,8 +983,10 @@ void UNeDOClothComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAct
             Job->CapsuleRadius=0;
             Job->CapsuleStarts=S.Starts;
             Job->CapsuleEnds=S.Ends;
-            Job->SkinTargets.Reserve(S.Rest.Num());
-            for (int32 V=0; V<S.Rest.Num(); ++V)
+            Job->HullPlanes=S.HullPlanes;
+            Job->HullRanges=S.HullRanges;
+            Job->SkinTargets.Reserve(S.GPUToWeld.Num());
+            for (int32 V:S.GPUToWeld)
                 Job->SkinTargets.Add(Lane(SolverVector(S.Skin[S.Representatives[V]]),S.TravelCm[V]*0.01f));
         }
         Job->Gravity=SolverVector(StepTransform.InverseTransformVector(FVector(0,0,GetWorld()->GetGravityZ())));
@@ -452,7 +1002,11 @@ void UNeDOClothComponent::TickComponent(float DeltaTime,ELevelTick TickType,FAct
         Job->FrameOrigin=SolverVector(StepTransform.InverseTransformPosition(InertialFrame.GetTranslation()));
         Job->ReadPositions=(I+1==Count && S.Pending.Num()<4);
         if(Job->ReadPositions) S.Pending.Add(Job);
-        DispatchNeDO(S.Topology.ToSharedRef(),Job);
+        const auto& GPU=S.bGarment ? S.Region : S.Topology;
+        S.LastDispatchCount=GPU->InitialNodes.Num();
+        INC_DWORD_STAT(STAT_NeDOSolverSteps);
+        INC_DWORD_STAT_BY(STAT_NeDOSolverVertices, S.LastDispatchCount);
+        DispatchNeDO(GPU.ToSharedRef(),Job);
         S.SubmittedTransform=StepTransform;
     }
 }

@@ -1,4 +1,6 @@
 #include "NeDOGpu.h"
+#include "NeDOStats.h"
+#include "GPUProfiler.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalShader.h"
 #include "Interfaces/IPluginManager.h"
@@ -9,15 +11,41 @@
 #include "RenderingThread.h"
 #include "RHIGPUReadback.h"
 #include "ShaderParameterStruct.h"
+#include "ShaderCompilerCore.h"
 #if PLATFORM_WINDOWS || PLATFORM_ANDROID
 #include "IVulkanDynamicRHI.h"
 #endif
 
+DECLARE_CYCLE_STAT(TEXT("CPU render thread submit"), STAT_NeDORenderSubmit, STATGROUP_NeDO);
+
+#if HAS_GPU_STATS && STATS
+DECLARE_FLOAT_COUNTER_STAT(TEXT("GPU solver busy (ms)"), STAT_NeDOSolverGpuMs, STATGROUP_NeDO);
+
+// RDG submits these compute passes on the graphics queue. The profiler aggregates
+// every occurrence of the scope per GPU frame before reporting the timing.
+static struct FNeDOSolverGpuStat final : UE::RHI::GPUProfiler::FGPUStat
+{
+    FNeDOSolverGpuStat() : FGPUStat(TEXT("NeDOSolver"), TEXT("NeDO Solver"), nullptr) {}
+
+    EOnTimingResultsAction OnTimingResults(UE::RHI::GPUProfiler::FQueue Queue, double BusyMs, double IdleMs, double WaitMs) override
+    {
+        if (Queue.GPU == 0 && Queue.Index == 0 && Queue.Type == UE::RHI::GPUProfiler::FQueue::EType::Graphics)
+        {
+            FEndOfPipeStats::Get()->AddMessage(GET_STATID(STAT_NeDOSolverGpuMs).GetName(), EStatOperation::Set, BusyMs);
+        }
+        return EOnTimingResultsAction::Keep;
+    }
+} GPUStat_NeDOSolver;
+#else
+DECLARE_GPU_STAT(NeDOSolver);
+#endif
+
 static bool SupportsNeDOShaderPlatform(EShaderPlatform Platform)
 {
-    if (IsFeatureLevelSupported(Platform, ERHIFeatureLevel::SM5)) return true;
-    return (IsVulkanMobilePlatform(Platform) || IsMetalMobilePlatform(Platform))
-        && FDataDrivenShaderPlatformInfo::GetSupportsComputeFramework(Platform);
+    if (IsVulkanMobilePlatform(Platform) || IsMetalMobilePlatform(Platform))
+        return FDataDrivenShaderPlatformInfo::GetSupportsComputeFramework(Platform);
+    return IsFeatureLevelSupported(Platform, ERHIFeatureLevel::SM6) &&
+        FDataDrivenShaderPlatformInfo::GetSupportsRealTypes(Platform) != ERHIFeatureSupport::Unsupported;
 }
 
 bool CanRunNeDOOnCurrentRHI()
@@ -33,13 +61,34 @@ bool CanRunNeDOOnCurrentRHI()
         if (!GetProperties) return false;
         VkPhysicalDeviceProperties Device{};
         GetProperties(Vulkan->RHIGetVkPhysicalDevice(), &Device);
+        // Mobile Vulkan shader formats do not advertise RealTypes. UE enables shaderFloat16
+        // when the device extension is loaded and its physical feature bit is present.
+        if (!GRHIGlobals.SupportsNative16BitOps)
+        {
+            const auto Extensions = Vulkan->RHIGetLoadedDeviceExtensions();
+            if (!Extensions.Contains(FAnsiString(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME))) return false;
+            const auto GetFeatures = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+                Vulkan->RHIGetVkInstanceProcAddr("vkGetPhysicalDeviceFeatures2"));
+            if (!GetFeatures) return false;
+            VkPhysicalDeviceShaderFloat16Int8Features HalfFeatures{};
+            HalfFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
+            VkPhysicalDeviceFeatures2 Features{};
+            Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            Features.pNext = &HalfFeatures;
+            GetFeatures(Vulkan->RHIGetVkPhysicalDevice(), &Features);
+            if (!HalfFeatures.shaderFloat16) return false;
+        }
         // The encoder and message-passing kernels each bind six storage buffers.
         constexpr uint32 RequiredStorageBuffers = 6;
         return Device.limits.maxPerStageDescriptorStorageBuffers >= RequiredStorageBuffers &&
             Device.limits.maxDescriptorSetStorageBuffers >= RequiredStorageBuffers;
     }
 #endif
-    return true;
+#if PLATFORM_IOS
+    // Native half arithmetic is part of the iOS Metal shading language.
+    if (GDynamicRHI->GetInterfaceType() == ERHIInterfaceType::Metal) return true;
+#endif
+    return GRHIGlobals.SupportsNative16BitOps;
 }
 
 class FNeDOCompute : public FGlobalShader
@@ -49,6 +98,17 @@ class FNeDOCompute : public FGlobalShader
     class FStage : SHADER_PERMUTATION_INT("STAGE", 8);
     class FSkinned : SHADER_PERMUTATION_BOOL("SKINNED_TARGETS");
     using FPermutationDomain = TShaderPermutationDomain<FStage, FSkinned>;
+    static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& P, FShaderCompilerEnvironment& Env)
+    {
+        FGlobalShader::ModifyCompilationEnvironment(P, Env);
+        const int Stage = FPermutationDomain(P.PermutationId).Get<FStage>();
+        if (Stage >= 3 && Stage <= 5)
+        {
+            Env.CompilerFlags.Add(CFLAG_AllowRealTypes);
+            // Packed loads avoid an optional 16-bit storage-buffer feature on mobile GPUs.
+            Env.SetDefine(TEXT("NEDO_PACKED_LOAD"), IsVulkanPlatform(P.Platform) || IsMetalPlatform(P.Platform) ? 1u : 0u);
+        }
+    }
     static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P)
     {
         const FPermutationDomain Perm(P.PermutationId);
@@ -58,6 +118,9 @@ class FNeDOCompute : public FGlobalShader
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
         SHADER_PARAMETER(uint32, VertexCount)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, SkinTargets)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, HullPlanes)
+        SHADER_PARAMETER(uint32, HullCount)
+        SHADER_PARAMETER_ARRAY(FUintVector4, HullRanges, [12])
         SHADER_PARAMETER(uint32, BodyShapeCount)
         SHADER_PARAMETER_ARRAY(FVector4f, BodyStarts, [12])
         SHADER_PARAMETER_ARRAY(FVector4f, BodyEnds, [12])
@@ -66,7 +129,7 @@ class FNeDOCompute : public FGlobalShader
         SHADER_PARAMETER(float, HalfSegment)
         SHADER_PARAMETER(FVector3f, Center)
         SHADER_PARAMETER(FVector3f, Gravity)
-        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float>, Weights)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, Weights16)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint2>, Rows)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<Edge>, Edges)
         SHADER_PARAMETER(FVector3f, FrameX)
@@ -105,7 +168,7 @@ struct FPendingNeDORead
     TUniquePtr<FRHIGPUBufferReadback> Readback;
     TSharedRef<FNeDOJob, ESPMode::ThreadSafe> Job;
 };
-static TRefCountPtr<FRDGPooledBuffer> ResidentWeights;
+static TRefCountPtr<FRDGPooledBuffer> ResidentHalfWeights;
 static TArray<FPendingNeDORead> PendingReads; // Render thread only.
 void PollNeDOReadbacks()
 {
@@ -133,13 +196,14 @@ void DrainNeDOReadbacks(FRHICommandListImmediate& RHICmdList)
         for (auto& P : PendingReads) P.Job->Done.store(true);
         PendingReads.Empty();
     }
-    ResidentWeights.SafeRelease();
+    ResidentHalfWeights.SafeRelease();
 }
 
 void DispatchNeDO(TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology, TSharedRef<FNeDOJob, ESPMode::ThreadSafe> Job)
 {
     ENQUEUE_RENDER_COMMAND(CubelessNeDOSolve)([Topology, Job](FRHICommandListImmediate& RHICmdList)
     {
+        SCOPE_CYCLE_COUNTER(STAT_NeDORenderSubmit);
         FRDGBuilder Graph(RHICmdList);
         // Per-pass markers end before the graph executes.
         const uint32 N = Topology->InitialNodes.Num();
@@ -158,7 +222,12 @@ void DispatchNeDO(TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology, TShar
         FNeDOCompute::FParameters Common{};
         Common.VertexCount = N;
         if (!Job->SkinTargets.IsEmpty())
+        {
+            Common.HullPlanes=Graph.CreateSRV(CreateStructuredBuffer(Graph,TEXT("NeDO.HullPlanes"),Job->HullPlanes));
+            Common.HullCount=Job->HullRanges.Num();
+            for (int32 I=0;I<Job->HullRanges.Num();++I) Common.HullRanges[I]=Job->HullRanges[I];
             Common.SkinTargets = Graph.CreateSRV(CreateStructuredBuffer(Graph, TEXT("NeDO.SkinTargets"), Job->SkinTargets));
+        }
         Common.BodyShapeCount = Job->CapsuleStarts.Num();
         for (int32 I=0; I<Job->CapsuleStarts.Num(); ++I)
         {
@@ -176,10 +245,17 @@ void DispatchNeDO(TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology, TShar
         Common.Gravity = Job->Gravity;
         Common.Rows = Graph.CreateSRV(Resident(TEXT("NeDO.Rows"), Topology->Rows, Topology->RowBuffer));
         Common.Edges = Graph.CreateSRV(Resident(TEXT("NeDO.Edges"), Topology->Edges, Topology->EdgeBuffer));
-        FRDGBufferRef Weights = ResidentWeights ? Graph.RegisterExternalBuffer(ResidentWeights)
-            : CreateStructuredBuffer(Graph, TEXT("NeDO.Weights"), *Topology->Weights);
-        if (!ResidentWeights) Graph.QueueBufferExtraction(Weights, &ResidentWeights);
-        Common.Weights = Graph.CreateSRV(Weights);
+        if (ResidentHalfWeights) Common.Weights16=Graph.CreateSRV(Graph.RegisterExternalBuffer(ResidentHalfWeights));
+        else
+        {
+            TArray<uint32> Packed;
+            const auto& Weights=*Topology->Weights;
+            for (int32 I=0; I<Weights.Num(); I+=2)
+                Packed.Add(uint32(FFloat16(Weights[I]).Encoded) | (uint32(FFloat16(Weights[I+1]).Encoded)<<16));
+            auto* Buffer=CreateByteAddressBuffer(Graph,TEXT("NeDO.Weights16"),MoveTemp(Packed));
+            Graph.QueueBufferExtraction(Buffer,&ResidentHalfWeights);
+            Common.Weights16=Graph.CreateSRV(Buffer);
+        }
         Common.Inertial = MakeScratch(TEXT("NeDO.Inertial"), 16, N);
         Common.PreviousStart = Graph.CreateUAV(Resident(TEXT("NeDO.PreviousStart"), Topology->InitialPositions, Topology->PreviousBuffer));
         Common.Nodes = Graph.CreateUAV(State);
@@ -192,13 +268,14 @@ void DispatchNeDO(TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology, TShar
         {
             FNeDOCompute::FPermutationDomain Perm;
             Perm.Set<FNeDOCompute::FStage>(Stage);
+            Perm.Set<FNeDOCompute::FSkinned>(!Job->SkinTargets.IsEmpty() && (Stage == 0 || Stage == 6));
             TShaderMapRef<FNeDOCompute> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel), Perm);
             auto* Params = Graph.AllocParameters<FNeDOCompute::FParameters>();
             *Params = Common;
             FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("NeDO.Stage%d",Stage), Shader, Params, FIntVector(Groups,1,1));
         };
         {
-            RDG_EVENT_SCOPE(Graph, "NeDO.CapeSolve");
+            RDG_EVENT_SCOPE_STAT(Graph, NeDOSolver, "NeDO.CapeSolve");
             const uint32 Batches = FMath::DivideAndRoundUp(N,64u);
             Pass(0,Batches);
             for (int I=0; I<Job->Iterations; ++I)

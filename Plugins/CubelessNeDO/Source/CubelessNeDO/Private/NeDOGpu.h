@@ -20,7 +20,8 @@ struct FNeDOJob
     TArray<FVector4f> Positions;
     // Animated skin targets in metres, with maximum displacement in W.
     TArray<FVector4f> SkinTargets;
-    TArray<FVector4f> CapsuleStarts, CapsuleEnds;
+    TArray<FVector4f> CapsuleStarts, CapsuleEnds, HullPlanes;
+    TArray<FUintVector4> HullRanges;
     FTransform Transform;
     FVector3f FrameX, FrameY, FrameZ, FrameOrigin;
     int32 Step = 0;

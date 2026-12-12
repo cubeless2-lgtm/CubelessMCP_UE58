@@ -3,7 +3,22 @@
 
 struct Node { float4 PositionPin; float4 GradientMass; float4 Update; float4 LogScale; };
 struct Edge { uint Other; float RestLength; float Stiffness; uint IsGraphEdge; };
-StructuredBuffer<float> Weights;
+#if STAGE >= 3 && STAGE <= 5
+#define NeuralScalar float16_t
+ByteAddressBuffer Weights16;
+NeuralScalar Weight(uint i)
+{
+#if NEDO_PACKED_LOAD
+    uint word = Weights16.Load((i >> 1) * 4);
+    return (float16_t)f16tof32((word >> ((i & 1) * 16)) & 0xffff);
+#else
+    return Weights16.Load<float16_t>(2*i);
+#endif
+}
+#else
+#define NeuralScalar float
+
+#endif
 StructuredBuffer<uint2> Rows;
 StructuredBuffer<Edge> Edges;
 RWStructuredBuffer<float4> Inertial;
@@ -27,6 +42,9 @@ float HalfSegment;
 float3 Center;
 float3 Gravity;
 StructuredBuffer<float4> SkinTargets;
+StructuredBuffer<float4> HullPlanes;
+uint HullCount;
+uint4 HullRanges[12];
 uint BodyShapeCount;
 float4 BodyStarts[12];
 float4 BodyEnds[12];
@@ -41,6 +59,19 @@ float3 OutsideBody(float3 p)
         if (d<BodyStarts[i].w)
             p+=(BodyStarts[i].w-d)*(d>1e-8 ? delta/d : float3(0,0,-1));
     }
+    for (uint h=0;h<HullCount;++h)
+    {
+        float nearest=-3.4e38;
+        float3 normal=0;
+        for (uint j=0;j<HullRanges[h].y;++j)
+        {
+            float4 plane=HullPlanes[HullRanges[h].x+j];
+            float d=dot(plane.xyz,p)+plane.w;
+            if (d>nearest) { nearest=d; normal=plane.xyz; }
+            if (d>=0) break;
+        }
+        if (nearest<0) p-=nearest*normal;
+    }
     return p;
 }
 float3 BoundToSkin(float3 p, float4 skin)
@@ -49,9 +80,9 @@ float3 BoundToSkin(float3 p, float4 skin)
     return skin.xyz+delta*min(1.0,skin.w/max(length(delta),1e-8));
 }
 
-groupshared float A[96];
+groupshared NeuralScalar A[96];
 groupshared float B[96];
-groupshared float Wide[384];
+groupshared NeuralScalar Wide[384];
 groupshared float BiasMean;
 groupshared float InvStd;
 float Silu(float x) { return x / (1.0 + exp(-x)); }
@@ -63,16 +94,17 @@ float Gelu(float x)
     float poly = (((((1.061405429*t-1.453152027)*t)+1.421413741)*t-0.284496736)*t+0.254829592)*t;
     return 0.5*x*(1.0 + sign(x)*(1.0-poly*exp(-s*s)));
 }
+#if STAGE >= 3 && STAGE <= 5
 float DenseA(uint row, uint w, uint b)
 {
-    float y = Weights[b+row];
-    [loop] for (uint k=0; k<96; ++k) y += A[k]*Weights[w+row*96+k];
+    float y = Weight(b+row);
+    [loop] for (uint k=0; k<96; ++k) y += A[k]*Weight(w+row*96+k);
     return y;
 }
 float DenseInputMajor(uint row, uint w, uint b, uint outputs)
 {
-    float y = Weights[b+row];
-    [loop] for (uint k=0; k<96; ++k) y += A[k]*Weights[w+k*outputs+row];
+    float y = Weight(b+row);
+    [loop] for (uint k=0; k<96; ++k) y += A[k]*Weight(w+k*outputs+row);
     return y;
 }
 void NormalizeA(uint lane, uint w, uint b)
@@ -88,9 +120,10 @@ void NormalizeA(uint lane, uint w, uint b)
         InvStd=rsqrt(variance/96.0+1e-5);
     }
     GroupMemoryBarrierWithGroupSync();
-    A[lane]=(A[lane]-BiasMean)*InvStd*Weights[w+lane]+Weights[b+lane];
+    A[lane]=(A[lane]-BiasMean)*InvStd*Weight(w+lane)+Weight(b+lane);
     GroupMemoryBarrierWithGroupSync();
 }
+#endif
 float3 CapsuleOffset(float3 x)
 {
     float3 q=x-Center;
@@ -181,11 +214,11 @@ void Main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex,uint3 tid:SV_DispatchTh
         A[lane]=n.PositionPin.w>0 ? 0 : 10*tanh((g/scale)*0.1);
     }
     GroupMemoryBarrierWithGroupSync();
-    float y=Weights[Enc0Bias+lane];
-    for(uint k=0;k<9;++k)y+=A[k]*Weights[Enc0Weight+9*lane+k];
+    float y=Weight(Enc0Bias+lane);
+    for(uint k=0;k<9;++k)y+=A[k]*Weight(Enc0Weight+9*lane+k);
     GroupMemoryBarrierWithGroupSync(); A[lane]=Silu(y); GroupMemoryBarrierWithGroupSync();
     y=DenseA(lane,Enc1Weight,Enc1Bias);
-    Hidden[v*96+lane]=y;
+    Hidden[v*96+lane]=(NeuralScalar)y;
     GroupMemoryBarrierWithGroupSync(); A[lane]=y;
     NormalizeA(lane,Norm1Weight,Norm1Bias);
     Normalized[v*96+lane]=A[lane];
@@ -198,8 +231,8 @@ void Main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex,uint3 tid:SV_DispatchTh
     NormalizeA(lane,Norm2Weight,Norm2Bias);
     for(uint q=lane;q<384;q+=96) Wide[q]=Gelu(DenseInputMajor(q,Mlp0Weight,Mlp0Bias,384));
     GroupMemoryBarrierWithGroupSync();
-    float y=Weights[Mlp1Bias+lane]+residual;
-    [loop] for(uint k=0;k<384;++k)y+=Wide[k]*Weights[Mlp1Weight+k*96+lane];
+    float y=Weight(Mlp1Bias+lane)+residual;
+    [loop] for(uint k=0;k<384;++k)y+=Wide[k]*Weight(Mlp1Weight+k*96+lane);
     A[lane]=y; NormalizeA(lane,OutNormWeight,OutNormBias);
     Hidden[v*96+lane]=A[lane];
     y=Silu(DenseInputMajor(lane,Dir0Weight,Dir0Bias,96));

@@ -26,5 +26,6 @@ public class CubelessMCPUE58Editor : ModuleRules
         PrivateDependencyModuleNames.Add("ApplicationCore");
         PrivateDependencyModuleNames.AddRange(new[] { "SubobjectEditor", "SubobjectDataInterface" });
         PrivateDependencyModuleNames.Add("OptimusCore");
+        PrivateDependencyModuleNames.Add("StaticMeshDescription");
     }
 }

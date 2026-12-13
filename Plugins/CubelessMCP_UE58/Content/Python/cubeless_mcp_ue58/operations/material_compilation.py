@@ -147,13 +147,16 @@ IDENTITY=api.BINDINGS[0]
 
 # HX: concrete Named continuation only; existing Direct/action paths stay synchronous.
 ASYNC_METHODS=[IDENTITY]
-_ACTIVE=False
-_TICKER_HANDLE=None
-_SHUTDOWN_HANDLE=None
-_PENDING={}
-_QUARANTINED={}
-_LAST_TERMINAL={}
-_LIFECYCLE_ERRORS=[]
+# A game-thread, idle maintenance reload must retain all callback and job owners.
+# Import does not register callbacks or reconcile any retained operation.
+_ACTIVE=globals().get('_ACTIVE',False)
+_TICKER_HANDLE=globals().get('_TICKER_HANDLE',None)
+_SHUTDOWN_HANDLE=globals().get('_SHUTDOWN_HANDLE',None)
+_PENDING=globals().get('_PENDING',{})
+_QUARANTINED=globals().get('_QUARANTINED',{})
+_LAST_TERMINAL=globals().get('_LAST_TERMINAL',{})
+_LIFECYCLE_ERRORS=globals().get('_LIFECYCLE_ERRORS',[])
+_ACKNOWLEDGED_DELIVERIES=globals().get('_ACKNOWLEDGED_DELIVERIES',{})
 
 def _async_arguments(method,public):
     if method not in ASYNC_METHODS:raise OperationError("material_compilation_async_method_invalid","Only the original Material postprocess Named job is admitted")
@@ -316,7 +319,9 @@ def _deliver(entry):
     if not entry.get("journal_finalized") or type(entry.get("sealed_result")) is not dict:
         raise state.OperationError("material_compilation_async_final_not_sealed", "Durable final result is required before typed final delivery")
     entry["cu_delivery_attempted"] = True
-    entry["result_object"].set_editor_property("value", reflected_result(copy.deepcopy(entry["sealed_result"])))
+    from .material_delivery import project_for_delivery
+    delivery = project_for_delivery(entry["sealed_result"], entry["journal"].path)
+    entry["result_object"].set_editor_property("value", reflected_result(delivery))
     # CompleteValue may itself call SetError and return False. Once entered,
     # no fallback completion is safe, even when its return/publication is uncertain.
     entry["cu_completion_call_entered"] = True
@@ -505,6 +510,64 @@ def binding_status():
         "quarantined_journal_paths": {run_id: str(entry["journal"].path) for run_id, entry in _QUARANTINED.items()},
         "observation_only_quarantine_count": sum(bool(entry.get("observation_only_quarantine")) for entry in _QUARANTINED.values()),
         "native_handle_membership_verified": False, "ordinary_async_Batch_integration_verified": False, "Native_bindings": api.async_binding_status()}
+
+
+def acknowledge_finalized_material_delivery_failure(operation_id, journal_sha256):
+    """Explicit idle maintenance acknowledgement, never a compile/save/delivery retry.
+
+    Only a known successful, once-saved native terminal result whose completed
+    official future rejected the oversized JSON envelope is admitted. The full
+    original journal and future remain untouched; an exclusive sidecar records
+    acknowledgement before the retained entry moves to completed ownership.
+    """
+    import re
+    diagnostics = json.loads(unreal.CubelessNativeToolset.get_editor_diagnostics())
+    def require(value, message):
+        if not value:
+            raise OperationError('material_delivery_acknowledgement_rejected', message)
+    require(diagnostics.get('game_thread') is True and not diagnostics.get('pie_or_sie_active'), 'Idle Editor game thread required')
+    require(type(operation_id) is str and state._ID_PATTERN.fullmatch(operation_id), 'Exact operation identity required')
+    require(type(journal_sha256) is str and re.fullmatch('[0-9a-f]{64}', journal_sha256), 'Exact lowercase SHA256 required')
+    require(not _PENDING and state._active_operation is None, 'No active operation may be acknowledged')
+    require(not any(e.get('observation_only_quarantine') for e in _QUARANTINED.values()), 'Pending observation ownership must be reconciled separately')
+    entry = _QUARANTINED.get(operation_id)
+    require(entry is not None and operation_id not in _ACKNOWLEDGED_DELIVERIES, 'Retained, unacknowledged operation required')
+    require(entry.get('run_id') == operation_id and entry.get('journal_finalized') is True and entry.get('finalization_attempted') is True, 'Finalized matching journal required')
+    require(entry.get('cu_delivery_attempted') is True and entry.get('cu_completion_call_entered') is True and entry.get('cu_completed') is not True, 'Exact failed delivery boundary required')
+    require(entry.get('lifecycle_interrupted') is not True and entry.get('native_publication_quarantined') is not True, 'Interrupted or unsafe native ownership is not admitted')
+    require(entry['result_object'].get_editor_property('is_complete') is True, 'Official future must already be complete')
+    require(entry['result_object'].get_editor_property('error') == 'async_result_value_serialization_incomplete_or_oversized', 'Only the known oversized-envelope refusal is admitted')
+    path = state._journal_path(operation_id)
+    require(path.resolve() == entry['journal'].path.resolve(), 'Journal path identity mismatch')
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == journal_sha256, 'Journal content changed')
+    record = json.loads(raw)
+    sealed = entry['sealed_result']
+    require(record.get('state') == 'complete' and record.get('operation_id') == operation_id and record.get('process_id') == os.getpid(), 'Current-process completed journal required')
+    require(record.get('operation') == entry['method'] == IDENTITY and record.get('result') == sealed and sealed.get('operation_id') == operation_id, 'Sealed result identity mismatch')
+    data = sealed['data']; native = data['native_result']; native_data = native['data']
+    require(sealed['success'] is True and sealed['compile'].get('compiled') is True and sealed['save'].get('saved') is True, 'Successful compile and save required')
+    require(all(native.get(k) is True for k in ('success', 'compiled', 'saved', 'postcondition_passed', 'change_state_known')), 'Known native terminal success required')
+    require(native.get('operation') == IDENTITY and native.get('outcome_unknown') is False and native.get('stage') == 'complete', 'Exact known native operation required')
+    require(all(native.get(k) is True for k in ('compile_requested', 'compile_attempted', 'save_requested', 'save_attempted')), 'Explicit native compile/save attempts required')
+    require(all(sealed[k].get(flag) is True for k in ('compile', 'save') for flag in ('requested', 'attempted')), 'Typed compile/save attempt evidence required')
+    require(data.get('mutation_state_unknown') is False and data.get('workflow_recovery_required') is False and data.get('command_may_still_be_in_flight') is False, 'No uncertain or recovery state is admitted')
+    require(native_data.get('operation_complete') is True and native_data.get('native_job_terminal') is True and native_data.get('save_attempt_count') == 1, 'One completed native save required')
+    calls = native_data.get('save_calls', [])
+    require(len(calls) == 1 and calls[0].get('saved') is True and calls[0].get('route') == 'UEditorAssetLibrary::SaveLoadedAsset' and calls[0].get('asset_path') == native_data.get('material') == data.get('material'), 'Saved material identity mismatch')
+    require(entry.get('last_native') == native and entry.get('native_job_id') == data.get('native_job_id') == native_data.get('native_job_id'), 'Cached native job identity mismatch')
+    acknowledgement = {'operation_id': operation_id, 'journal': str(path), 'journal_sha256': journal_sha256,
+        'compile': copy.deepcopy(sealed['compile']), 'save': copy.deepcopy(sealed['save']),
+        'acknowledged': True, 'original_future_and_journal_unchanged': True, 'engine_work_replayed': False}
+    sidecar = path.with_name(operation_id + '.delivery-ack.json')
+    with sidecar.open('x', encoding='utf-8') as stream:
+        json.dump(acknowledgement, stream, ensure_ascii=False, sort_keys=True)
+        stream.flush(); os.fsync(stream.fileno())
+    # Retain the completed UObject/job references; never cancel or complete them again.
+    require(_QUARANTINED.get(operation_id) is entry and operation_id not in _ACKNOWLEDGED_DELIVERIES, 'Retained ownership changed after acknowledgement write; no automatic retry')
+    _ACKNOWLEDGED_DELIVERIES[operation_id] = entry
+    del _QUARANTINED[operation_id]
+    return dict(acknowledgement, acknowledgement_path=str(sidecar))
 
 
 def activate():

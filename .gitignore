@@ -15,6 +15,7 @@
 !/Plugins/
 /Plugins/*
 !/Plugins/CubelessNeDO/
+!/Plugins/KawaiiPhysics/
 !/Plugins/CubelessMCP_UE58/
 !/Plugins/CubelessKimodo/
 !/Plugins/CubelessMotionInbetweener/

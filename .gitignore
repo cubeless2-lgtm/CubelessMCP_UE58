@@ -120,14 +120,32 @@
 /Tools/*
 !/Tools/YouTubeClipper/
 
-# Local third-party character packs, converted meshes and their garment bindings.
-# Tracked packages from earlier releases stay tracked.
-/Content/IdaFaber/
-/Content/ST_Characters_JC/
-/Content/Characters/ST_Characters_JC/
-/Content/StylizedFantasyGirls/
-/Content/Characters/StylizedFantasyGirls/
-/Content/RetargetedAnimations/StylizedFantasyGirls/
-/Content/ThirdPerson/KimonoGirl/
-/Content/ThirdPerson/NeDO/BP_DryadPlayer.uasset
-/Content/ThirdPerson/NeDO/DA_DryadBackFur.uasset
+# Share imported Unreal packages in these character folders. Keep source downloads local.
+/Content/IdaFaber/**
+!/Content/IdaFaber/**/
+!/Content/IdaFaber/**/*.uasset
+!/Content/IdaFaber/**/*.umap
+/Content/ST_Characters_JC/**
+!/Content/ST_Characters_JC/**/
+!/Content/ST_Characters_JC/**/*.uasset
+!/Content/ST_Characters_JC/**/*.umap
+/Content/Characters/ST_Characters_JC/**
+!/Content/Characters/ST_Characters_JC/**/
+!/Content/Characters/ST_Characters_JC/**/*.uasset
+!/Content/Characters/ST_Characters_JC/**/*.umap
+/Content/StylizedFantasyGirls/**
+!/Content/StylizedFantasyGirls/**/
+!/Content/StylizedFantasyGirls/**/*.uasset
+!/Content/StylizedFantasyGirls/**/*.umap
+/Content/Characters/StylizedFantasyGirls/**
+!/Content/Characters/StylizedFantasyGirls/**/
+!/Content/Characters/StylizedFantasyGirls/**/*.uasset
+!/Content/Characters/StylizedFantasyGirls/**/*.umap
+/Content/RetargetedAnimations/StylizedFantasyGirls/**
+!/Content/RetargetedAnimations/StylizedFantasyGirls/**/
+!/Content/RetargetedAnimations/StylizedFantasyGirls/**/*.uasset
+!/Content/RetargetedAnimations/StylizedFantasyGirls/**/*.umap
+/Content/ThirdPerson/KimonoGirl/**
+!/Content/ThirdPerson/KimonoGirl/**/
+!/Content/ThirdPerson/KimonoGirl/**/*.uasset
+!/Content/ThirdPerson/KimonoGirl/**/*.umap

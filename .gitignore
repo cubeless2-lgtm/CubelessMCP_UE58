@@ -119,3 +119,15 @@
 !/Tools/
 /Tools/*
 !/Tools/YouTubeClipper/
+
+# Local third-party character packs, converted meshes and their garment bindings.
+# Tracked packages from earlier releases stay tracked.
+/Content/IdaFaber/
+/Content/ST_Characters_JC/
+/Content/Characters/ST_Characters_JC/
+/Content/StylizedFantasyGirls/
+/Content/Characters/StylizedFantasyGirls/
+/Content/RetargetedAnimations/StylizedFantasyGirls/
+/Content/ThirdPerson/KimonoGirl/
+/Content/ThirdPerson/NeDO/BP_DryadPlayer.uasset
+/Content/ThirdPerson/NeDO/DA_DryadBackFur.uasset

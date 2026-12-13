@@ -1,4 +1,4 @@
-# BP_FluidSim_01 물결과 포스
+# 서드퍼슨 캐릭터의 수면 파장 스터디
 
 ## 직접 플레이하는 스터디
 
@@ -7,12 +7,17 @@
 | 스터디 에셋 | 구현 |
 |---|---|
 | `L_UnrealWaterSim` | 기본 서드퍼슨 GameMode와 PlayerStart, 한 변 20.48 m인 수면, 수면 아래 14 cm의 보행 바닥, 가장자리 데크를 배치했다. 수면에는 충돌을 끄고 바닥에서 보행을 처리한다. |
-| `BP_CharacterWaterSim` | Water 플러그인 BP의 자식이다. `GetPlayerPawnForces`를 재정의해 플레이어가 바닥에 있고 수면 안에서 수평 속도 4 cm/s를 넘으며 마지막 포스에서 42 cm 넘게 이동했을 때 임펄스를 한 번 넣는다. 반경 25 cm, 세기 −4, 수명 0이다. 위치는 캐릭터 중심의 XY를 쓴다. |
-| `M_RippleSurface` | 부모 BP가 제공하는 평면 메시와 런타임 `NormalAndHeight`를 사용한다. 월드 위치를 RT의 UV로 바꾸고, 시뮬레이션 노멀로 조명과 반사를 바꾸며 높이로 수면 색을 보정한다. 타일 무늬는 수면의 움직임을 읽기 위한 기준이다. |
+| `BP_CharacterWaterSim` | 일반 `Actor`가 엔진 기본 Plane 한 장과 런타임 RT 두 장을 소유한다. `InitializeRipple`은 BeginPlay에서 RT와 동적 재질 두 개를 만든다. Tick은 `UpdateFootstep`과 `StepRipple`을 순서대로 호출한다. |
+| `M_RippleStep` | 이전 RT의 R에서 중심과 상하좌우의 높이를 읽고, G에서 중심의 수직 속도를 읽는다. 이웃 높이 차로 속도를 갱신하고 감쇠를 적용한 뒤 새 높이와 속도를 다음 RT에 쓴다. 가장자리 일곱 셀에는 추가 감쇠를 준다. |
+| `M_RippleSurface` | 표시할 RT의 높이 차에서 수면 노멀을 구해 조명과 반사에 사용한다. 캐릭터의 이동으로 발생한 물결이 타일 위에서 보인다. |
 
-이 레벨은 그리드를 제자리에 고정하고 Ripple Solver를 512² 해상도, Travel Speed 0.9, Damping 0.035로 실행한다. 서드퍼슨 캐릭터와 Water 플러그인 원본 에셋은 그대로 참조한다.
+**이동 입력.** 플레이어가 수면 범위 안에서 지면을 밟고 수평 속도가 4 cm/s를 넘을 때, 마지막 입력 위치에서 42 cm 넘게 이동하면 캐릭터 중심 XY에 한 번 파동을 넣는다. `UpdateFootstep`에서 직전 입력을 먼저 0으로 지우고 조건을 만족하는 프레임에만 세기 −2.8을 전달한다. 입력 모양은 24 cm를 기준으로 한 방사형 함수다. 캐릭터가 멈춘 뒤에도 이미 생긴 물결이 퍼지므로 솔버는 계속 Tick한다.
 
-**PIE 확인.** 캐릭터가 사용하는 Enhanced Input 액션 `/Game/Input/Actions/IA_Move`에 입력을 넣었다. 캐릭터가 약 4.36 m 이동했고 입력 해제 후 마지막 임펄스 위치는 고정됐다. 캐릭터 주변 131×131 영역에서 `NormalRT.B` 절댓값의 최대치는 이동 전 0, 이동 중 9.50, 정지 후 4.26 → 3.16 → 0.10으로 변했다. 수치는 시뮬레이션 텍스처의 값이다. [PIE 화면](../../../Saved/WaterRippleStudyQA/Final/Spreading.png) · [로컬 측정 기록](../../../Saved/WaterRippleStudyQA/Final/verified.json)
+**전파와 표시.** 풀의 폭은 2,048 cm이고 상태 RT는 각각 384×384 RG16f다. `M_RippleStep`의 전파 속도 계수는 108 cm/s, 속도 감쇠 계수는 2.4/s다. 스텝은 프레임 경과 시간을 사용하며, 수치 안정성을 위해 셀 크기에서 구한 상한을 적용한다. 프레임이 오래 걸리면 시뮬레이션 시간이 실제 시간보다 천천히 흐를 수 있다. 스텝이 끝날 때마다 표시 재질이 새 출력 RT를 받고 BP가 두 RT의 읽기·쓰기 역할을 교환한다.
+
+**PIE 확인.** 실제 `/Game/Input/Actions/IA_Move` 입력으로 캐릭터가 약 4.35 m 이동했다. 캐릭터 주변 111×111 영역에서 높이 절댓값의 최대치는 이동 전 0, 이동 중 0.913, 정지 후 0.664 → 0.302 → 0.00147이었다. 마지막 입력 위치는 정지 후 고정됐고 모든 표본에서 표시 재질이 최신 RT를 참조했다. 측정은 RG16f 상태를 시간 스텝 0으로 RGBA16f 측정용 RT에 복사해 R 채널을 읽었다. 측정용 RT는 레벨에 포함되지 않는다. [로컬 PIE 화면](../../../Saved/WaterRippleStudyQA/Standalone/Wake.png) · [로컬 측정 기록](../../../Saved/WaterRippleStudyQA/Standalone/verified.json)
+
+**의존성 확인.** 저장된 생성 클래스의 부모는 `/Script/Engine.Actor`다. Asset Registry에서 레벨과 스터디 에셋의 하드·소프트 패키지 참조를 재귀 조회한 171개 항목에 Water 플러그인 참조가 없었다. 아래 내용은 설계 참고용으로 조사한 엔진 예제의 기록이다.
 
 ## 원본 블루프린트
 

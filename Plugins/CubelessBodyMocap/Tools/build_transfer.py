@@ -74,7 +74,8 @@ def main():
     for component in a.components:
         extra = dict(source_commit=commit)
         if component == 'body':
-            sources = tree(plugin / 'Content', 'Content/')
+            # Editor Python ships with plugin source, separately from the licensed model pack.
+            sources = tree(plugin / 'Content', 'Content/', exclude=('Python',))
             # Unpromoted CHMR experiment is not referenced by any production path.
             sources.pop('Content/Models/Offline/chmr_backbone_fused_layout.uasset', None)
             sources.update(tree(plugin / 'Resources/Licenses', 'Resources/Licenses/'))

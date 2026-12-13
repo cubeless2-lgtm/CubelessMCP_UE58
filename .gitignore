@@ -17,6 +17,7 @@
 !/Plugins/CubelessNeDO/
 !/Plugins/CubelessMCP_UE58/
 !/Plugins/CubelessKimodo/
+!/Plugins/CubelessMotionInbetweener/
 
 # Share project content; keep owned verification assets and personal work local.
 !/Content/
@@ -107,7 +108,8 @@
 
 # Cubeless Body Mocap source; licensed large model content remains local.
 !/Plugins/CubelessBodyMocap/
-/Plugins/CubelessBodyMocap/Content/
+/Plugins/CubelessBodyMocap/Content/*
+!/Plugins/CubelessBodyMocap/Content/Python/
 
 # Bundled local FFmpeg binary is restored from the pinned provenance.
 /Plugins/CubelessBodyMocap/ThirdParty/FFmpeg/Win64/*.exe

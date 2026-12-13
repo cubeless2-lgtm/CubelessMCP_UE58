@@ -1,0 +1,2 @@
+import cubeless_inbetween
+cubeless_inbetween.register_menu()

@@ -1,5 +1,17 @@
 # Cubeless Body Mocap 0.1.0
 
+## RGB MoCap으로 기본 Quinn 애니메이션 만들기
+
+UE 5.8 에디터의 **Tools → Cubeless RGB MoCap**에서 실행한다. 이 경로는 프로젝트의 `/Game/Characters/UE5_Mannequins/Meshes/SKM_Quinn`이 사용하는 스켈레톤을 읽는다. 기존 CHMR·HandFlow는 **Tools → Cubeless Body Mocap**에서 사용할 수 있다.
+
+1. Windows에서 [RGB MoCap](https://github.com/toyxyz/toyxyz_RGBMocap/tree/90f5a4fee34d6a8a6099113f22020f4a92ddeaaf)을 설치하고 **Model Manager**에서 [FlowHMR 모델](https://github.com/toyxyz/toyxyz_RGBMocap/blob/90f5a4fee34d6a8a6099113f22020f4a92ddeaaf/docs/models/FLOWHMR.md)을 준비한다. 고정 카메라에는 검출기, FlowHMR 본체·설정, Extended SMPL+H neutral, SAM 3D Body 및 MHR 파일이 필요하다. 이동 카메라에는 VGGT-Omega도 필요하다. 해당 제공처에서 승인받은 파일을 Model Manager로 가져온다.
+2. **영상에서 Quinn 모캡 추출…**을 열어 RGB MoCap 설치 폴더와 원본 영상을 선택하고 시작 시각·길이·카메라 이동 여부를 지정한다. 설치 폴더는 이 PC에 기억된다. 기존 모캡 창에서 선택한 영상과 구간은 대화상자의 초깃값으로 사용한다.
+3. 에디터는 해당 작업에 필요한 파일을 공식 CLI로 확인한 뒤 외부 FlowHMR 실행, Quinn FBX 내보내기, 애니메이션 가져오기를 순서대로 수행한다. 이 모드는 FlowHMR 손가락을 사용하고 별도 HaMeR 보강은 끈다. **작업 상태**에서 누락 모델이나 실행 로그 경로를 확인할 수 있고 **작업 취소**는 현재 RGB 작업을 종료한다.
+4. 저장된 애니메이션은 `/Game/CubelessMocap/RGB/Take_<ID>/`에 생성된다. **원본과 최근 추출 결과 비교**를 누르면 기존 모캡 창에서 원본 영상과 Quinn을 같은 시간으로 재생할 수 있다. 새로운 추출은 매번 별도 테이크를 생성한다.
+5. 이미 RGB MoCap에서 내보낸 **UE5 Mannequin → Quinn** FBX가 있으면 **Quinn FBX 가져오기…**로 바로 열 수 있다. 애니메이션만 가져오며 Quinn을 미리보기 메시와 Retarget Source Asset으로 지정한다. 이 메뉴는 외부 추론 환경 없이 사용할 수 있다.
+
+외부 프로세스 로그·작업 폴더는 `Saved/CubelessRGBMoCap/`에 둔다. 런타임·가중치 설치는 제작 PC에만 필요하다. [RGB MoCap 구성요소별 사용 조건](https://github.com/toyxyz/toyxyz_RGBMocap/blob/90f5a4fee34d6a8a6099113f22020f4a92ddeaaf/THIRD_PARTY_NOTICES.md)
+
 ## Quinn과 몸 관통 보정
 
 기본 대상 메시를 `SKM_Quinn`으로 사용합니다. 저장된 모캡의 손/팔–다리 및 양쪽 다리 관통을 별도 에셋에서 줄이는 [팔다리 접촉 보정 API](BODY_CONTACT.md)를 추가했습니다. 기존 계산은 유지하며 이 보정은 일반 Start Mocap과 별도로 실행합니다.

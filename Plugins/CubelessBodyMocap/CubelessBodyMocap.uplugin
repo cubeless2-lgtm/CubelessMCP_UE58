@@ -34,6 +34,11 @@
   ],
   "Plugins": [
     {
+      "Name": "PythonScriptPlugin",
+      "Enabled": true,
+      "TargetAllowList": ["Editor"]
+    },
+    {
       "Name": "NNERuntimeORT",
       "Enabled": true
     },

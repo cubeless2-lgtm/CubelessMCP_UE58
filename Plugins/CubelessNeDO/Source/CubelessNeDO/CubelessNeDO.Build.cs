@@ -18,7 +18,7 @@ public class CubelessNeDO : ModuleRules
         }
         if (Target.bBuildEditor)
         {
-            PrivateDependencyModuleNames.AddRange(new[] { "SkeletalMeshEditor", "ClothingSystemEditorInterface", "ClothingSystemRuntimeCommon" });
+            PrivateDependencyModuleNames.AddRange(new[] { "MeshDescription", "SkeletalMeshEditor", "ClothingSystemEditorInterface", "ClothingSystemRuntimeCommon" });
         }
         RuntimeDependencies.Add("$(PluginDir)/Resources/DryadSkirtLayerCage.bin", StagedFileType.UFS);
         RuntimeDependencies.Add("$(PluginDir)/Resources/NeDO-coalesced-fp32.bin", StagedFileType.UFS);

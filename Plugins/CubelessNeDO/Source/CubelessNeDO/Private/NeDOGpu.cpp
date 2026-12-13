@@ -1,6 +1,7 @@
 #include "NeDOGpu.h"
 #include "NeDOStats.h"
 #include "GPUProfiler.h"
+#include "HAL/IConsoleManager.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalShader.h"
 #include "Interfaces/IPluginManager.h"
@@ -9,7 +10,7 @@
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "RenderingThread.h"
-#include "RHIGPUReadback.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 #include "ShaderParameterStruct.h"
 #include "ShaderCompilerCore.h"
 #if PLATFORM_WINDOWS || PLATFORM_ANDROID
@@ -91,18 +92,55 @@ bool CanRunNeDOOnCurrentRHI()
     return GRHIGlobals.SupportsNative16BitOps;
 }
 
+static TAutoConsoleVariable<int32> CVarNeDOMobileBatchedInference(
+    TEXT("r.NeDO.MobileBatchedInference"), 5,
+    TEXT("Mobile Vulkan inference: 0 scalar, 1 four-vertex batches, 2 packed weights, 3 alternate two neural tile phases, 4/5 cycle three/four phases during steady garment movement."),
+    ECVF_RenderThreadSafe);
+
+bool UseNeDOMobileStepPacing()
+{
+    return IsVulkanMobilePlatform(GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel])
+        && CVarNeDOMobileBatchedInference.GetValueOnGameThread() >= 4;
+}
+
+// Half-element offsets in the published checkpoint and in its optional mobile tile layout.
+namespace NeDOMobileWeights
+{
+    constexpr int32 PackedStart = 113576;
+    constexpr int32 Width = 96;
+    struct FMatrix { int32 Source, Inputs; };
+    constexpr FMatrix Matrices[] = {{10464, Width}, {94368, Width}, {57216, 384}};
+    void Append(const TArray<float>& Source, TArray<uint32>& Packed)
+    {
+        check(Packed.Num() == PackedStart / 2 - 1);
+        Packed.Add(0); // Align four half values to an eight-byte load.
+        for (const FMatrix& M : Matrices)
+            for (int32 K = 0; K < M.Inputs; K += 4)
+                for (int32 C = 0; C < Width; ++C)
+                    for (int32 J = 0; J < 4; J += 2)
+                    {
+                        const int32 I = M.Source + (K + J) * Width + C;
+                        Packed.Add(uint32(FFloat16(Source[I]).Encoded) |
+                            (uint32(FFloat16(Source[I + Width]).Encoded) << 16));
+                    }
+    }
+}
+
 class FNeDOCompute : public FGlobalShader
 {
     DECLARE_GLOBAL_SHADER(FNeDOCompute);
     SHADER_USE_PARAMETER_STRUCT(FNeDOCompute, FGlobalShader);
-    class FStage : SHADER_PERMUTATION_INT("STAGE", 8);
+    class FStage : SHADER_PERMUTATION_INT("STAGE", 11);
     class FSkinned : SHADER_PERMUTATION_BOOL("SKINNED_TARGETS");
-    using FPermutationDomain = TShaderPermutationDomain<FStage, FSkinned>;
+    class FMobilePacked : SHADER_PERMUTATION_BOOL("NEDO_MOBILE_PACKED");
+    class FInterleaved : SHADER_PERMUTATION_BOOL("NEDO_INTERLEAVED");
+    using FPermutationDomain = TShaderPermutationDomain<FStage, FSkinned, FMobilePacked, FInterleaved>;
     static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& P, FShaderCompilerEnvironment& Env)
     {
         FGlobalShader::ModifyCompilationEnvironment(P, Env);
         const int Stage = FPermutationDomain(P.PermutationId).Get<FStage>();
-        if (Stage >= 3 && Stage <= 5)
+        Env.SetDefine(TEXT("NEDO_PACKED_START"), NeDOMobileWeights::PackedStart);
+        if ((Stage >= 3 && Stage <= 5) || Stage == 8 || Stage == 9)
         {
             Env.CompilerFlags.Add(CFLAG_AllowRealTypes);
             // Packed loads avoid an optional 16-bit storage-buffer feature on mobile GPUs.
@@ -113,10 +151,17 @@ class FNeDOCompute : public FGlobalShader
     {
         const FPermutationDomain Perm(P.PermutationId);
         const int Stage = Perm.Get<FStage>();
-        return SupportsNeDOShaderPlatform(P.Platform) && (!Perm.Get<FSkinned>() || Stage == 0 || Stage == 6);
+        const bool bPacked = Perm.Get<FMobilePacked>();
+        if (Perm.Get<FInterleaved>() && (!IsVulkanMobilePlatform(P.Platform)
+            || (Stage != 10 && !(bPacked && (Stage == 5 || Stage == 8 || Stage == 9))))) return false;
+        if (bPacked && (!IsVulkanMobilePlatform(P.Platform) || (Stage != 5 && Stage != 8 && Stage != 9))) return false;
+        return SupportsNeDOShaderPlatform(P.Platform) && (Stage < 8 || IsVulkanMobilePlatform(P.Platform)) && (!Perm.Get<FSkinned>() || Stage == 0 || Stage == 6);
     }
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
         SHADER_PARAMETER(uint32, VertexCount)
+        SHADER_PARAMETER(uint32, NeuralTileStride)
+        SHADER_PARAMETER(uint32, NeuralTilePhase)
+        SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float>, CachedTileMeans)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, SkinTargets)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, HullPlanes)
         SHADER_PARAMETER(uint32, HullCount)
@@ -167,6 +212,7 @@ struct FPendingNeDORead
 {
     TUniquePtr<FRHIGPUBufferReadback> Readback;
     TSharedRef<FNeDOJob, ESPMode::ThreadSafe> Job;
+    TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology;
 };
 static TRefCountPtr<FRDGPooledBuffer> ResidentHalfWeights;
 static TArray<FPendingNeDORead> PendingReads; // Render thread only.
@@ -181,6 +227,7 @@ void PollNeDOReadbacks()
         {
             FMemory::Memcpy(P.Job->Positions.GetData(), Data, Bytes);
             P.Readback->Unlock();
+            P.Topology->AvailableReadbacks.Add(MoveTemp(P.Readback));
             P.Job->Valid = true;
         }
         P.Job->Done.store(true);
@@ -252,6 +299,8 @@ void DispatchNeDO(TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology, TShar
             const auto& Weights=*Topology->Weights;
             for (int32 I=0; I<Weights.Num(); I+=2)
                 Packed.Add(uint32(FFloat16(Weights[I]).Encoded) | (uint32(FFloat16(Weights[I+1]).Encoded)<<16));
+            if (IsVulkanMobilePlatform(GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel]))
+                NeDOMobileWeights::Append(Weights, Packed);
             auto* Buffer=CreateByteAddressBuffer(Graph,TEXT("NeDO.Weights16"),MoveTemp(Packed));
             Graph.QueueBufferExtraction(Buffer,&ResidentHalfWeights);
             Common.Weights16=Graph.CreateSRV(Buffer);
@@ -260,14 +309,50 @@ void DispatchNeDO(TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology, TShar
         Common.PreviousStart = Graph.CreateUAV(Resident(TEXT("NeDO.PreviousStart"), Topology->InitialPositions, Topology->PreviousBuffer));
         Common.Nodes = Graph.CreateUAV(State);
         Common.Gradient = MakeScratch(TEXT("NeDO.Gradient"),16,N);
-        Common.Direction = MakeScratch(TEXT("NeDO.Direction"),16,N);
-        Common.Hidden = MakeScratch(TEXT("NeDO.Hidden"),4,96*N);
-        Common.Normalized = MakeScratch(TEXT("NeDO.Normalized"),4,96*N);
+
         Common.Control = MakeScratch(TEXT("NeDO.Controller"),16,1);
+        const int32 MobileMode = IsVulkanMobilePlatform(GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel])
+            ? CVarNeDOMobileBatchedInference.GetValueOnRenderThread() : 0;
+        const bool bPacked = MobileMode >= 2;
+        const uint32 Tiles = FMath::DivideAndRoundUp(N, 4u);
+        const uint32 TilePeriod = uint32(FMath::Clamp(MobileMode, 3, 5) - 1);
+        const bool bAlternate = MobileMode >= 3 && Job->bSteadyGarmentTranslation && Job->Iterations == 1 && Tiles >= TilePeriod;
+        const bool bReuseLastStep = bAlternate && Topology->LastInferenceStep == Job->Step - 1
+            && Topology->LastTilePeriod == TilePeriod && Topology->SearchDirections.IsValid();
+        Common.NeuralTileStride = bReuseLastStep ? TilePeriod : 1u;
+        Common.NeuralTilePhase = bReuseLastStep ? uint32(Job->Step) % TilePeriod : 0u;
+        const uint32 ActiveTiles = FMath::DivideAndRoundUp(Tiles - Common.NeuralTilePhase, Common.NeuralTileStride);
+        // The transient encoder residual is used only by the active groups. The
+        // normalized features sampled by neighbours keep their full persistent layout.
+        const uint32 HiddenRows = bAlternate ? FMath::Max(FMath::Min(N, ActiveTiles * 4u),
+            FMath::DivideAndRoundUp(N, 64u)) : N;
+        Common.Hidden = MakeScratch(TEXT("NeDO.Hidden"), 4, 96 * HiddenRows);
+        if (bAlternate)
+        {
+            auto History = [&](const TCHAR* Name, uint32 Stride, uint32 Count, TRefCountPtr<FRDGPooledBuffer>& Storage)
+            {
+                if (Storage) return Graph.CreateUAV(Graph.RegisterExternalBuffer(Storage));
+                auto* Buffer = Graph.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(Stride, Count), Name);
+                return Graph.CreateUAV(Buffer);
+            };
+            Common.Direction = History(TEXT("NeDO.CachedDirections"),16,N,Topology->SearchDirections);
+            Common.Normalized = History(TEXT("NeDO.CachedEncoder"),4,96*N,Topology->EncodedFeatures);
+            Common.CachedTileMeans = History(TEXT("NeDO.CachedTileMeans"),4,96*Tiles,Topology->TileMeans);
+            Topology->LastInferenceStep = Job->Step;
+            Topology->LastTilePeriod = TilePeriod;
+        }
+        else
+        {
+            Topology->LastInferenceStep = INDEX_NONE;
+            Common.Direction = MakeScratch(TEXT("NeDO.Direction"),16,N);
+            Common.Normalized = MakeScratch(TEXT("NeDO.Normalized"),4,96*N);
+        }
         auto Pass = [&](int Stage, uint32 Groups)
         {
             FNeDOCompute::FPermutationDomain Perm;
             Perm.Set<FNeDOCompute::FStage>(Stage);
+            Perm.Set<FNeDOCompute::FInterleaved>(bAlternate && (Stage == 5 || Stage == 8 || Stage == 9 || Stage == 10));
+            Perm.Set<FNeDOCompute::FMobilePacked>(bPacked && (Stage == 5 || Stage == 8 || Stage == 9));
             Perm.Set<FNeDOCompute::FSkinned>(!Job->SkinTargets.IsEmpty() && (Stage == 0 || Stage == 6));
             TShaderMapRef<FNeDOCompute> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel), Perm);
             auto* Params = Graph.AllocParameters<FNeDOCompute::FParameters>();
@@ -277,10 +362,17 @@ void DispatchNeDO(TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology, TShar
         {
             RDG_EVENT_SCOPE_STAT(Graph, NeDOSolver, "NeDO.CapeSolve");
             const uint32 Batches = FMath::DivideAndRoundUp(N,64u);
+            const bool bBatched = MobileMode > 0;
+            const uint32 NeuralGroups = bBatched
+                ? ActiveTiles : N;
             Pass(0,Batches);
             for (int I=0; I<Job->Iterations; ++I)
             {
-                Pass(1,Batches); Pass(2,1); Pass(3,N); Pass(4,N); Pass(5,1); Pass(6,Batches);
+                Pass(1,Batches); Pass(2,1);
+                Pass(bBatched ? 9 : 3, NeuralGroups);
+                Pass(bBatched ? 8 : 4, NeuralGroups);
+                if (bPacked) Pass(10, FMath::DivideAndRoundUp(N,64u));
+                Pass(5,1); Pass(6,Batches);
             }
         }
         TUniquePtr<FRHIGPUBufferReadback> Read;
@@ -288,11 +380,27 @@ void DispatchNeDO(TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology, TShar
         {
             Common.DisplayPositions = MakeScratch(TEXT("NeDO.Display"), 16, N);
             Pass(7, FMath::DivideAndRoundUp(N, 64u));
-            Read = MakeUnique<FRHIGPUBufferReadback>(TEXT("NeDO.Positions"));
+            if (Topology->AvailableReadbacks.IsEmpty())
+            {
+                Read = MakeUnique<FRHIGPUBufferReadback>(TEXT("NeDO.Positions"));
+                CSV_CUSTOM_STAT_GLOBAL(NeDOReadbackCreated, 1, ECsvCustomStatOp::Accumulate);
+            }
+            else
+            {
+                Read = Topology->AvailableReadbacks.Pop(EAllowShrinking::No);
+                Read->ResetReady();
+                CSV_CUSTOM_STAT_GLOBAL(NeDOReadbackReused, 1, ECsvCustomStatOp::Accumulate);
+            }
             Job->Positions.SetNumUninitialized(N);
             AddEnqueueCopyPass(Graph, Read.Get(), Common.DisplayPositions->GetParent(), N*sizeof(FVector4f));
         }
+        if (bAlternate && !Topology->SearchDirections)
+        {
+            Graph.QueueBufferExtraction(Common.Direction->GetParent(), &Topology->SearchDirections);
+            Graph.QueueBufferExtraction(Common.Normalized->GetParent(), &Topology->EncodedFeatures);
+            Graph.QueueBufferExtraction(Common.CachedTileMeans->GetParent(), &Topology->TileMeans);
+        }
         Graph.Execute();
-        if (Read) PendingReads.Add({MoveTemp(Read), Job});
+        if (Read) PendingReads.Add({MoveTemp(Read), Job, Topology});
     });
 }

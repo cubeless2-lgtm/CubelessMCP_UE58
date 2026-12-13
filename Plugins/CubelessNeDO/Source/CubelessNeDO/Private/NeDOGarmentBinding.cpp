@@ -3,6 +3,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #if WITH_EDITOR
+#include "MeshDescription.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "Rendering/SkeletalMeshLODModel.h"
 #endif
@@ -45,6 +46,9 @@ bool UNeDOGarmentBinding::BakeGarment()
             NewTriangles.Add(Index);
             const FSoftSkinVertex& Src = Section.SoftVertices[Local];
             FNeDOGarmentVertex& V = NewVertices[Index];
+            const int32 RenderIndex = Section.BaseVertexIndex + Local;
+            if (LOD.MeshToImportVertexMap.IsValidIndex(RenderIndex))
+                V.PaintSourceVertex = LOD.MeshToImportVertexMap[RenderIndex];
             V.Position = Src.Position;
             V.Normal = FVector3f(Src.TangentZ);
             V.Tangent = Src.TangentX;
@@ -69,7 +73,23 @@ bool UNeDOGarmentBinding::BakeGarment()
             for (int32 J=V.InfluenceStart; J<NewWeights.Num(); ++J) NewWeights[J] /= Sum;
         }
     }
+    TArray<float> NewPaint;
+    if (!PaintMaskAttribute.IsNone())
+    {
+        const FMeshDescription* Desc = SourceMesh->GetMeshDescription(0);
+        if (!Desc) return false;
+        const auto Map = Desc->VertexAttributes().GetAttributesRef<float>(PaintMaskAttribute);
+        if (!Map.IsValid()) return false;
+        for (const auto& Vertex : NewVertices)
+        {
+            const FVertexID Id(Vertex.PaintSourceVertex);
+            if (!Desc->Vertices().IsValid(Id) || !FMath::IsFinite(Map[Id])) return false;
+            NewPaint.Add(FMath::Clamp(Map[Id], 0.f, 1.f));
+        }
+    }
     Modify();
+    BakedMaskName = PaintMaskAttribute;
+    BakedPaintWeights = MoveTemp(NewPaint);
     BakedMesh = SourceMesh;
     BakedSection = SectionIndex;
     BakedSections = MoveTemp(NewSections);
@@ -83,6 +103,91 @@ bool UNeDOGarmentBinding::BakeGarment()
 #else
     return false;
 #endif
+}
+
+bool UNeDOGarmentBinding::InitializePaintMask()
+{
+#if WITH_EDITOR
+    if (!SourceMesh || SourceMesh->IsCompiling()) return false;
+    FMeshDescription* Desc = SourceMesh->GetMeshDescription(0);
+    if (!Desc) return false;
+    const FName Name = PaintMaskAttribute.IsNone() ? FName(TEXT("NeDOInfluence")) : PaintMaskAttribute;
+    if (Desc->VertexAttributes().HasAttribute(Name))
+    {
+        if (!Desc->VertexAttributes().GetAttributesRef<float>(Name).IsValid()) return false;
+    }
+    else
+    {
+        SourceMesh->ModifyMeshDescription(0);
+        Desc->VertexAttributes().RegisterAttribute<float>(Name, 1, 0.f, EMeshAttributeFlags::None);
+        if (!SourceMesh->CommitMeshDescription(0)) return false;
+    }
+    Modify();
+    PaintMaskAttribute = Name;
+    return BakeGarment();
+#else
+    return false;
+#endif
+}
+
+bool UNeDOGarmentBinding::SetSectionPaintWeights(const TArray<float>& Values)
+{
+#if WITH_EDITOR
+    if (!SourceMesh || SourceMesh->IsCompiling() || PaintMaskAttribute.IsNone() ||
+        SourceMesh != BakedMesh || BakedSection != SectionIndex || Values.Num() != Vertices.Num()) return false;
+    FMeshDescription* Desc = SourceMesh->GetMeshDescription(0);
+    if (!Desc) return false;
+    auto Map = Desc->VertexAttributes().GetAttributesRef<float>(PaintMaskAttribute);
+    if (!Map.IsValid()) return false;
+    for (int32 I = 0; I < Values.Num(); ++I)
+        if (!Desc->Vertices().IsValid(FVertexID(Vertices[I].PaintSourceVertex)) || !FMath::IsFinite(Values[I])) return false;
+    SourceMesh->ModifyMeshDescription(0);
+    for (int32 I = 0; I < Values.Num(); ++I)
+        Map[FVertexID(Vertices[I].PaintSourceVertex)] = FMath::Clamp(Values[I], 0.f, 1.f);
+    return SourceMesh->CommitMeshDescription(0) && BakeGarment();
+#else
+    return false;
+#endif
+}
+
+bool UNeDOGarmentBinding::ReadPaintWeights(TArray<float>& Out) const
+{
+    if (PaintMaskAttribute.IsNone() || PaintMaskAttribute != BakedMaskName) return false;
+#if WITH_EDITOR
+    if (SourceMesh && !SourceMesh->IsCompiling())
+    {
+        if (const FMeshDescription* Desc = SourceMesh->GetMeshDescription(0))
+        {
+            const auto Map = Desc->VertexAttributes().GetAttributesRef<float>(PaintMaskAttribute);
+            if (!Map.IsValid()) return false;
+            Out.Reset(Vertices.Num());
+            for (const auto& Vertex : Vertices)
+            {
+                const FVertexID Id(Vertex.PaintSourceVertex);
+                if (!Desc->Vertices().IsValid(Id) || !FMath::IsFinite(Map[Id])) return false;
+                Out.Add(FMath::Clamp(Map[Id], 0.f, 1.f));
+            }
+            return true;
+        }
+    }
+#endif
+    Out = BakedPaintWeights;
+    return Out.Num() == Vertices.Num();
+}
+
+TArray<FVector> UNeDOGarmentBinding::GetGarmentPositions(USkeletalMeshComponent* PosedMesh) const
+{
+    TArray<FVector> Result;
+    if (PosedMesh)
+    {
+        if (PosedMesh->GetSkeletalMeshAsset() != BakedMesh || !Skin(*PosedMesh, Result)) Result.Reset();
+    }
+    else
+    {
+        Result.Reserve(Vertices.Num());
+        for (const auto& Vertex : Vertices) Result.Add(FVector(Vertex.Position));
+    }
+    return Result;
 }
 
 bool UNeDOGarmentBinding::Matches(const USkeletalMeshComponent& Source) const

@@ -1,0 +1,253 @@
+// Four neighbouring dispatch IDs share every network weight. Each vector component
+// is one independent vertex; reductions still visit channels in checkpoint order.
+typedef vector<float16_t, 4> VertexHalf4;
+groupshared VertexHalf4 TileFeatures[96];
+groupshared VertexHalf4 TileWide[384];
+groupshared float4 TileDirection[3];
+groupshared float4 TileMean;
+groupshared float4 TileInvStd;
+
+float4 TileDense(uint channel, uint weights, uint bias, uint stride)
+{
+    float4 sum = Weight(bias + channel);
+    [loop] for (uint k = 0; k < 96; k += 4)
+    {
+        [unroll] for (uint j = 0; j < 4; ++j)
+            sum += TileFeatures[k+j] * Weight(weights + (k+j)*stride + channel);
+    }
+    return sum;
+}
+
+#if NEDO_MOBILE_PACKED
+// Group four input weights per output channel. All lanes issue adjacent Load2s.
+VertexHalf4 LoadFourWeights(uint base, uint input, uint channel)
+{
+    uint2 pair = Weights16.Load2((base + input*96 + 4*channel)*2);
+    return VertexHalf4(f16tof32(pair.x & 0xffff), f16tof32(pair.x >> 16),
+                       f16tof32(pair.y & 0xffff), f16tof32(pair.y >> 16));
+}
+static const uint PackedProj = NEDO_PACKED_START;
+static const uint PackedDirection = PackedProj + 96*96;
+static const uint PackedMlp1 = PackedDirection + 96*96;
+float4 TilePackedDense(uint channel, uint base, uint bias)
+{
+    float4 sum = Weight(bias + channel);
+    [loop] for (uint k = 0; k < 96; k += 4)
+    {
+        VertexHalf4 w = LoadFourWeights(base,k,channel);
+        VertexHalf4 block = TileFeatures[k] * w.x;
+        block = mad(TileFeatures[k+1], w.y, block);
+        block = mad(TileFeatures[k+2], w.z, block);
+        block = mad(TileFeatures[k+3], w.w, block);
+        sum += (float4)block;
+    }
+    return sum;
+}
+groupshared float4 PartialNorm[16];
+#endif
+void TileNormalize(uint lane, uint weights, uint bias)
+{
+    GroupMemoryBarrierWithGroupSync();
+#if NEDO_MOBILE_PACKED
+    if (lane < 16)
+    {
+        float4 sum = 0;
+        [unroll] for (uint k=0; k<6; ++k) sum += TileFeatures[lane*6+k];
+        PartialNorm[lane] = sum;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0)
+    {
+        float4 sum = 0;
+        [unroll] for (uint j=0; j<16; ++j) sum += PartialNorm[j];
+        TileMean = sum/96.0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane < 16)
+    {
+        float4 variance=0;
+        [unroll] for (uint k=0; k<6; ++k)
+        {
+            float4 delta=TileFeatures[lane*6+k]-TileMean;
+            variance+=delta*delta;
+        }
+        PartialNorm[lane]=variance;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane==0)
+    {
+        float4 variance=0;
+        [unroll] for (uint j=0; j<16; ++j) variance+=PartialNorm[j];
+        TileInvStd=rsqrt(variance/96.0 + 1e-5);
+    }
+#else
+    if (lane == 0)
+    {
+        float4 mean = 0, variance = 0;
+        for (uint k = 0; k < 96; ++k) mean += TileFeatures[k];
+        mean /= 96.0;
+        for (uint j = 0; j < 96; ++j)
+        {
+            float4 delta = TileFeatures[j] - mean;
+            variance += delta * delta;
+        }
+        TileMean = mean;
+        TileInvStd = rsqrt(variance/96.0 + 1e-5);
+    }
+#endif
+    GroupMemoryBarrierWithGroupSync();
+    TileFeatures[lane] = (TileFeatures[lane]-TileMean)*TileInvStd*Weight(weights+lane) + Weight(bias+lane);
+    GroupMemoryBarrierWithGroupSync();
+}
+
+void TileMessagePass(uint first, uint residualFirst, uint lane)
+{
+    float4 aggregate = 0, hiddenInput = 0;
+    [unroll] for (uint t = 0; t < 4; ++t)
+    {
+        if (first+t >= VertexCount) continue;
+        uint2 row = Rows[first+t];
+        float sum = 0, degree = 0;
+        for (uint j = 0; j < row.y; ++j)
+        {
+            Edge e = Edges[row.x+j];
+            if (e.IsGraphEdge) { sum += Normalized[e.Other*96+lane]; degree += 1; }
+        }
+        aggregate[t] = sum/max(1,degree);
+        hiddenInput[t] = Hidden[(residualFirst+t)*96+lane];
+    }
+    TileFeatures[lane] = aggregate;
+    GroupMemoryBarrierWithGroupSync();
+#if NEDO_MOBILE_PACKED
+    float4 residual = hiddenInput + TilePackedDense(lane,PackedProj,ProjBias);
+#else
+    float4 residual = hiddenInput + TileDense(lane, ProjWeight, ProjBias, 96);
+#endif
+    GroupMemoryBarrierWithGroupSync();
+    TileFeatures[lane] = residual;
+    TileNormalize(lane, Norm2Weight, Norm2Bias);
+    // Each lane accumulates four adjacent outputs, reusing the feature vector
+    // and decoding each packed pair of half weights just once.
+    uint q = lane*4;
+    float4 y0 = Weight(Mlp0Bias+q),   y1 = Weight(Mlp0Bias+q+1);
+    float4 y2 = Weight(Mlp0Bias+q+2), y3 = Weight(Mlp0Bias+q+3);
+#if NEDO_MOBILE_PACKED
+    // Widen each short dot product before adding it to the FP32 running sums.
+    [loop] for (uint k = 0; k < 96; k += 4)
+    {
+        VertexHalf4 block0 = 0, block1 = 0, block2 = 0, block3 = 0;
+        [unroll] for (uint j = 0; j < 4; ++j)
+        {
+            uint2 packed = Weights16.Load2((Mlp0Weight+(k+j)*384+q)*2);
+            VertexHalf4 x = TileFeatures[k+j];
+            block0 = mad(x, (float16_t)f16tof32(packed.x & 0xffff), block0);
+            block1 = mad(x, (float16_t)f16tof32(packed.x >> 16), block1);
+            block2 = mad(x, (float16_t)f16tof32(packed.y & 0xffff), block2);
+            block3 = mad(x, (float16_t)f16tof32(packed.y >> 16), block3);
+        }
+        y0 += (float4)block0;
+        y1 += (float4)block1;
+        y2 += (float4)block2;
+        y3 += (float4)block3;
+    }
+#else
+    [loop] for (uint k = 0; k < 96; ++k)
+    {
+        uint2 packed = Weights16.Load2((Mlp0Weight+k*384+q)*2);
+        VertexHalf4 x = TileFeatures[k];
+        y0 += x*(float16_t)f16tof32(packed.x & 0xffff);
+        y1 += x*(float16_t)f16tof32(packed.x >> 16);
+        y2 += x*(float16_t)f16tof32(packed.y & 0xffff);
+        y3 += x*(float16_t)f16tof32(packed.y >> 16);
+    }
+#endif
+    TileWide[q]   = VertexHalf4(Gelu(y0.x), Gelu(y0.y), Gelu(y0.z), Gelu(y0.w));
+    TileWide[q+1] = VertexHalf4(Gelu(y1.x), Gelu(y1.y), Gelu(y1.z), Gelu(y1.w));
+    TileWide[q+2] = VertexHalf4(Gelu(y2.x), Gelu(y2.y), Gelu(y2.z), Gelu(y2.w));
+    TileWide[q+3] = VertexHalf4(Gelu(y3.x), Gelu(y3.y), Gelu(y3.z), Gelu(y3.w));
+    GroupMemoryBarrierWithGroupSync();
+    float4 output = Weight(Mlp1Bias+lane) + residual;
+    [loop] for (uint k = 0; k < 384; k += 4)
+    {
+#if NEDO_MOBILE_PACKED
+        VertexHalf4 w = LoadFourWeights(PackedMlp1,k,lane);
+        VertexHalf4 block = TileWide[k] * w.x;
+        block = mad(TileWide[k+1], w.y, block);
+        block = mad(TileWide[k+2], w.z, block);
+        block = mad(TileWide[k+3], w.w, block);
+        output += (float4)block;
+#else
+        [unroll] for (uint j = 0; j < 4; ++j) output += TileWide[k+j] * Weight(Mlp1Weight+(k+j)*96+lane);
+#endif
+    }
+    TileFeatures[lane] = output;
+    TileNormalize(lane, OutNormWeight, OutNormBias);
+#if NEDO_MOBILE_PACKED
+    // The scale head consumes a mean only. Keep the tile sum in its first row.
+    float sum = 0;
+    [unroll] for (uint t=0; t<4; ++t)
+        if (first+t<VertexCount) sum += (float)TileFeatures[lane][t];
+#if NEDO_INTERLEAVED
+    CachedTileMeans[(first/4)*96+lane] = sum;
+#else
+    Hidden[first*96+lane] = sum;
+#endif
+    float4 dir = TilePackedDense(lane,PackedDirection,Dir0Bias);
+#else
+    [unroll] for (uint t = 0; t < 4; ++t)
+        if (first+t < VertexCount) Hidden[(first+t)*96+lane] = TileFeatures[lane][t];
+    float4 dir = TileDense(lane, Dir0Weight, Dir0Bias, 96);
+#endif
+    GroupMemoryBarrierWithGroupSync();
+    TileFeatures[lane] = VertexHalf4(Silu(dir.x), Silu(dir.y), Silu(dir.z), Silu(dir.w));
+    GroupMemoryBarrierWithGroupSync();
+    if (lane < 3)
+    {
+        float4 y = Weight(Dir1Bias+lane);
+        for (uint k = 0; k < 96; ++k) y += TileFeatures[k] * Weight(Dir1Weight+lane*96+k);
+        // Publish to separate channels before assembling the float4 UAV stores.
+        TileDirection[lane] = tanh(y);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane < 4 && first+lane < VertexCount)
+        Direction[first+lane] = float4(TileDirection[0][lane], TileDirection[1][lane], TileDirection[2][lane], 0);
+}
+
+// The encoder rows use consecutive half weights from the unmodified checkpoint.
+void TileEncode(uint first, uint residualFirst, uint lane)
+{
+    if (lane < 9)
+    {
+        float4 input = 0;
+        const uint c = lane % 3;
+        [unroll] for (uint t = 0; t < 4; ++t)
+        {
+            if (first+t >= VertexCount) continue;
+            Node n = Nodes[first+t];
+            float g = lane < 3 ? Gradient[first+t][c] : (lane < 6 ? n.GradientMass[c] : n.Update[c]);
+            float scale = lane < 6 ? Control[0].w : exp(n.LogScale[c]);
+            input[t] = n.PositionPin.w > 0 ? 0 : 10*tanh((g/scale)*0.1);
+        }
+        TileFeatures[lane] = input;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    float4 y = Weight(Enc0Bias+lane);
+    for (uint k = 0; k < 9; ++k) y += TileFeatures[k] * Weight(Enc0Weight+lane*9+k);
+    GroupMemoryBarrierWithGroupSync();
+    TileFeatures[lane] = VertexHalf4(Silu(y.x), Silu(y.y), Silu(y.z), Silu(y.w));
+    GroupMemoryBarrierWithGroupSync();
+    y = Weight(Enc1Bias+lane);
+    [loop] for (uint k = 0; k < 96; k += 2)
+    {
+        uint packed = Weights16.Load((Enc1Weight+lane*96+k)*2);
+        y += TileFeatures[k]   * (float16_t)f16tof32(packed & 0xffff);
+        y += TileFeatures[k+1] * (float16_t)f16tof32(packed >> 16);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    TileFeatures[lane] = y;
+    [unroll] for (uint t = 0; t < 4; ++t)
+        if (first+t < VertexCount) Hidden[(residualFirst+t)*96+lane] = (float16_t)y[t];
+    TileNormalize(lane, Norm1Weight, Norm1Bias);
+    [unroll] for (uint t = 0; t < 4; ++t)
+        if (first+t < VertexCount) Normalized[(first+t)*96+lane] = TileFeatures[lane][t];
+}

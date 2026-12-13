@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "RenderGraphResources.h"
+#include "RHIGPUReadback.h"
 #include <atomic>
 
 // Network uses metres in a Y-up frame. All shader records have explicit 16-byte lanes.
@@ -26,6 +27,7 @@ struct FNeDOJob
     FVector3f FrameX, FrameY, FrameZ, FrameOrigin;
     int32 Step = 0;
     bool ReadPositions = true;
+    bool bSteadyGarmentTranslation = false;
     FVector3f CapsuleCenter;
     float CapsuleRadius, CapsuleHalfSegment, DeltaTime;
     FVector3f Gravity;
@@ -39,10 +41,17 @@ struct FNeDOTopology
     TArray<FVector4f> InitialPositions;
     // Accessed only from ordered render commands for this simulation.
     TRefCountPtr<FRDGPooledBuffer> StateBuffer, PreviousBuffer, RowBuffer, EdgeBuffer;
+    // Recent per-tile inference history. Physics and readback still run on every vertex.
+    TRefCountPtr<FRDGPooledBuffer> EncodedFeatures, SearchDirections, TileMeans;
+    int32 LastInferenceStep = INDEX_NONE;
+    uint32 LastTilePeriod = 0;
+    // Render-thread only. In-flight transfers stay in PendingReads until their fence signals.
+    TArray<TUniquePtr<FRHIGPUBufferReadback>> AvailableReadbacks;
     TArray<FUintVector2> Rows;
     TArray<FNeDOEdge> Edges;
     TSharedPtr<const TArray<float>, ESPMode::ThreadSafe> Weights;
 };
 TSharedPtr<const TArray<float>, ESPMode::ThreadSafe> LoadNeDOWeights();
 bool CanRunNeDOOnCurrentRHI();
+bool UseNeDOMobileStepPacing();
 void DispatchNeDO(TSharedRef<FNeDOTopology, ESPMode::ThreadSafe> Topology, TSharedRef<FNeDOJob, ESPMode::ThreadSafe> Job);

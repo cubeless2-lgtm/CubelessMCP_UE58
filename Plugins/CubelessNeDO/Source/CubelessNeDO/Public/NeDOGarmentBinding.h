@@ -19,6 +19,9 @@ struct FNeDOGarmentVertex
     UPROPERTY() FVector2f UV2 = FVector2f::ZeroVector;
     UPROPERTY() FVector2f UV3 = FVector2f::ZeroVector;
     UPROPERTY() FColor Color = FColor::White;
+#if WITH_EDITORONLY_DATA
+    UPROPERTY() int32 PaintSourceVertex = INDEX_NONE;
+#endif
     UPROPERTY() int32 InfluenceStart = 0;
     UPROPERTY() int32 InfluenceCount = 0;
 };
@@ -36,6 +39,16 @@ public:
     /** Run once in the editor after selecting the mesh and section, and after a mesh reimport. */
     UFUNCTION(BlueprintCallable, CallInEditor, Category="Garment") bool BakeGarment();
 
+    /** Optional LOD 0 Paint Maps float attribute. Zero follows skin, one allows full secondary motion.
+     *  Painted regions run without body, layer or furniture contacts. Bake after editing for cooked builds. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Garment|Paint") FName PaintMaskAttribute;
+    UFUNCTION(BlueprintCallable, CallInEditor, Category="Garment|Paint") bool InitializePaintMask();
+    /** Batch author a section of the named mesh attribute in binding vertex order. */
+    UFUNCTION(BlueprintCallable, Category="Garment|Paint") bool SetSectionPaintWeights(const TArray<float>& Values);
+    UFUNCTION(BlueprintPure, Category="Garment|Paint") TArray<FVector> GetGarmentPositions(USkeletalMeshComponent* PosedMesh = nullptr) const;
+    bool ReadPaintWeights(TArray<float>& Out) const;
+    UPROPERTY() FName BakedMaskName;
+    UPROPERTY() TArray<float> BakedPaintWeights;
     UPROPERTY(VisibleAnywhere, Category="Garment") int32 MaterialSlot = INDEX_NONE;
     UPROPERTY() TArray<FNeDOGarmentVertex> Vertices;
     UPROPERTY() TArray<int32> Triangles;

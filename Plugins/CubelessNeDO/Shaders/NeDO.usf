@@ -3,7 +3,7 @@
 
 struct Node { float4 PositionPin; float4 GradientMass; float4 Update; float4 LogScale; };
 struct Edge { uint Other; float RestLength; float Stiffness; uint IsGraphEdge; };
-#if STAGE >= 3 && STAGE <= 5
+#if (STAGE >= 3 && STAGE <= 5) || STAGE == 8 || STAGE == 9
 #define NeuralScalar float16_t
 ByteAddressBuffer Weights16;
 NeuralScalar Weight(uint i)
@@ -36,6 +36,9 @@ RWStructuredBuffer<float> Normalized;
 RWStructuredBuffer<float4> Direction;
 RWStructuredBuffer<float4> Control;
 uint VertexCount;
+uint NeuralTileStride;
+uint NeuralTilePhase;
+RWStructuredBuffer<float> CachedTileMeans;
 float Dt;
 float Radius;
 float HalfSegment;
@@ -94,7 +97,7 @@ float Gelu(float x)
     float poly = (((((1.061405429*t-1.453152027)*t)+1.421413741)*t-0.284496736)*t+0.254829592)*t;
     return 0.5*x*(1.0 + sign(x)*(1.0-poly*exp(-s*s)));
 }
-#if STAGE >= 3 && STAGE <= 5
+#if (STAGE >= 3 && STAGE <= 5) || STAGE == 8 || STAGE == 9
 float DenseA(uint row, uint w, uint b)
 {
     float y = Weight(b+row);
@@ -123,6 +126,9 @@ void NormalizeA(uint lane, uint w, uint b)
     A[lane]=(A[lane]-BiasMean)*InvStd*Weight(w+lane)+Weight(b+lane);
     GroupMemoryBarrierWithGroupSync();
 }
+#endif
+#if STAGE == 8 || STAGE == 9
+#include "NeDOMobileMessagePass.ush"
 #endif
 float3 CapsuleOffset(float3 x)
 {
@@ -238,8 +244,27 @@ void Main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex,uint3 tid:SV_DispatchTh
     y=Silu(DenseInputMajor(lane,Dir0Weight,Dir0Bias,96));
     GroupMemoryBarrierWithGroupSync(); A[lane]=y; GroupMemoryBarrierWithGroupSync();
     if(lane==0) Direction[v]=float4(tanh(float3(DenseA(0,Dir1Weight,Dir1Bias),DenseA(1,Dir1Weight,Dir1Bias),DenseA(2,Dir1Weight,Dir1Bias))),0);
+#elif STAGE == 9
+#if NEDO_INTERLEAVED
+    TileEncode((group.x*NeuralTileStride+NeuralTilePhase)*4, group.x*4, lane);
+#else
+    TileEncode(group.x*4, group.x*4, lane);
+#endif
+#elif STAGE == 8
+#if NEDO_INTERLEAVED
+    TileMessagePass((group.x*NeuralTileStride+NeuralTilePhase)*4, group.x*4, lane);
+#else
+    TileMessagePass(group.x*4, group.x*4, lane);
+#endif
 #elif STAGE == 5 // Scale head on mean normalized hidden features
-    float sum=0; for(uint v=0;v<VertexCount;++v)sum+=Hidden[v*96+lane];
+    float sum=0;
+#if NEDO_INTERLEAVED
+    for(uint block=0;block<(VertexCount+63)/64;++block) sum+=Hidden[block*96+lane];
+#elif NEDO_MOBILE_PACKED
+    for(uint block=0;block<(VertexCount+63)/64;++block) sum+=Normalized[block*96+lane];
+#else
+    for(uint v=0;v<VertexCount;++v) sum+=Hidden[v*96+lane];
+#endif
     A[lane]=sum/VertexCount; GroupMemoryBarrierWithGroupSync();
     float y=Silu(DenseA(lane,Scale0Weight,Scale0Bias));
     GroupMemoryBarrierWithGroupSync(); A[lane]=y; GroupMemoryBarrierWithGroupSync();
@@ -258,6 +283,18 @@ void Main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex,uint3 tid:SV_DispatchTh
 #endif
     n.PositionPin.xyz=next; n.Update.xyz=next-x; n.GradientMass.xyz=Gradient[v].xyz;
     n.LogScale.xyz=min(logScale,log(0.01)); Nodes[v]=n;
+#elif STAGE == 10 // Reduce sixteen four-vertex sums per group, in FP32.
+    uint firstVertex=group.x*64;
+    float total=0;
+#if NEDO_INTERLEAVED
+    for (uint v=firstVertex; v<min(firstVertex+64,VertexCount); v+=4)
+        total+=CachedTileMeans[(v/4)*96+lane];
+    Hidden[group.x*96+lane]=total;
+#else
+    for (uint v=firstVertex; v<min(firstVertex+64,VertexCount); v+=4)
+        total+=Hidden[v*96+lane];
+    Normalized[group.x*96+lane]=total;
+#endif
 #elif STAGE == 7
     uint v=tid.x; if(v>=VertexCount) return;
     Node n=Nodes[v];

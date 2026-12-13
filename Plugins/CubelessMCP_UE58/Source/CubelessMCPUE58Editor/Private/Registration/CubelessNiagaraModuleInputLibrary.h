@@ -10,6 +10,10 @@ class UCubelessNiagaraModuleInputLibrary : public UBlueprintFunctionLibrary
 {
     GENERATED_BODY()
 public:
+    /** Author a local Skeletal Mesh Location input and an opt-in device profile on an embedded emitter. */
+    UFUNCTION(BlueprintCallable, Category="Cubeless|Niagara", meta=(AIIgnore))
+    static FString ConfigureSkeletalMeshSamplingEmitter(class UNiagaraSystem* System, FName EmitterName,
+        class USkeletalMesh* Mesh, FName DeviceProfile, int32 LODIndex, FName DisplayName);
     UFUNCTION(BlueprintCallable, Category="Cubeless|Niagara", meta=(AIIgnore))
     static FString InspectNiagaraModuleInputTarget(const FString& SystemPath, const FString& EmitterIndexJson, const FString& EmitterName,
     const FString& ModuleIndexJson, const FString& ModuleName, const FString& ModuleNodeGuid, const FString& InputName);

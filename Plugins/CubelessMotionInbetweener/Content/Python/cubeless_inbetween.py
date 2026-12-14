@@ -16,6 +16,24 @@ _marked_ranges = {}
 _results_by_source = {}
 last_result = None
 last_error = None
+last_progress = None
+last_tick_stats = {}
+
+
+@u.uclass()
+class CubelessMotionGeneration(u.EditorUtilityTask):
+    started = u.uproperty(bool)
+    cancelled = u.uproperty(bool)
+
+    @u.ufunction(override=True)
+    def receive_begin_execution(self):
+        self.started = True
+        self.set_task_notification_text("Motion Inbetweener   |   Inference")
+
+    @u.ufunction(override=True)
+    def receive_cancel_requested(self):
+        # The subsystem calls FinishExecutingTask itself after this event.
+        self.cancelled = True
 
 
 def default_install():
@@ -72,51 +90,126 @@ def start(clip, first, last, *, pins=(), seed=42, steps=20, style="Auto", foot_l
         x, y, z = target_cm
         options["handles"] = [dict(effector=effector, world_pos_m=[-y/100,z/100,x/100],
                                    weight=target_weight, frame_start=2, frame_end=job["samples"]-1)]
-    # Only native Python data crosses this boundary.
+    def finish(results):
+        out = yield from bake.bake_steps(clip, job, results[0], folder)
+        _results_by_source[clip.get_path_name()] = out.get_path_name()
+        return out
+    _launch(install or default_install(), [(job["reference"], job["anchors"], options)],
+            finish, preview, f"frames {first}..{last} of {clip.get_name()}")
+
+
+def _launch(install, requests, finish, preview, description, notify=False):
+    """Run serial inference requests. Only plain Python values enter the worker."""
+    global _active, last_error, last_result, last_progress, last_tick_stats
+    _idle_editor()
+    if _active:
+        raise RuntimeError("A motion generation job is already running.")
     future = Future()
+    stop = threading.Event()
+    completed = 0
     def run():
+        nonlocal completed
         try:
-            future.set_result(worker.generate(install or default_install(), bake.MAPPING, job["reference"],
-                                              job["anchors"], options))
+            results = []
+            for ref, anchors, opts in requests:
+                if stop.is_set():
+                    break
+                results.append(worker.generate(install, bake.MAPPING, ref, anchors, opts))
+                completed += 1
+            future.set_result(results)
         except Exception as exc:
             future.set_exception(exc)
     last_error = last_result = None
+    last_progress = None
+    last_tick_stats = {}
+    task = CubelessMotionGeneration() if notify else None
+    if task:
+        u.get_editor_subsystem(u.EditorUtilitySubsystem).register_and_execute_task(task)
+    def report(stage, percent):
+        global last_progress
+        state = (stage, percent)
+        if state == last_progress:
+            return
+        last_progress = state
+        msg = f"{stage}   {percent}%"
+        if task and not task.cancelled:
+            task.set_task_notification_text(msg)
+        elif not task and percent % 10 == 0:
+            u.log(f"Motion Inbetweener {msg}")
     baking = None
     def advance():
         global _active, last_error, last_result
         nonlocal baking
+        if task and not task.started and not task.cancelled:
+            return
+        if task and (task.cancelled or task.was_cancel_requested()):
+            stop.set()
+        if not future.done():
+            if not stop.is_set():
+                report("Inference", 20*completed//len(requests))
+            return
         try:
+            if stop.is_set():
+                raise InterruptedError("Motion generation cancelled.")
             _idle_editor()
-            data, provider, elapsed = future.result()
+            results = future.result()
             if baking is None:
-                baking = bake.bake_steps(clip, job, data, folder)
-            deadline = time.perf_counter() + 0.008
+                baking = finish([data for data, _, _ in results])
+            started = time.perf_counter()
+            deadline = started + 0.008
+            elapsed_by_stage = {}
+            stage = "Baking"
             try:
                 while time.perf_counter() < deadline:
-                    next(baking)
+                    progress = next(baking)
+                    if progress:
+                        stage = progress[0]
+                        report(*progress)
+                    now = time.perf_counter()
+                    elapsed_by_stage[stage] = elapsed_by_stage.get(stage, 0.) + (now-started)*1000
+                    started = now
+                    if stage in ("Saving", "Finalizing tracks"):
+                        break  # Let the editor handle compression and repaint the notification.
                 return
             except StopIteration as finished:
+                elapsed_by_stage["Publish"] = (time.perf_counter()-started)*1000
                 out = finished.value
+            finally:
+                for label, ms in elapsed_by_stage.items():
+                    stats = last_tick_stats.setdefault(label, {"ticks": 0, "max_ms": 0., "total_ms": 0.})
+                    stats["ticks"] += 1
+                    stats["max_ms"] = max(ms, stats["max_ms"])
+                    stats["total_ms"] += ms
             last_result = out.get_path_name()
-            _results_by_source[clip.get_path_name()] = last_result
+            report("Saved", 100)
+            provider = ", ".join(sorted({p for _, p, _ in results}))
+            elapsed = sum(t for _, _, t in results)
             u.log(f"Motion Inbetweener saved {last_result} ({provider}, inference {elapsed:.0f} ms)")
-            if preview:
-                u.EditorAssetLibrary.sync_browser_to_objects([last_result])
-                u.get_editor_subsystem(u.AssetEditorSubsystem).open_editor_for_assets([out])
         except Exception as exc:
             last_error = str(exc)
-            u.log_error(traceback.format_exc())
+            if not isinstance(exc, InterruptedError):
+                u.log_error(traceback.format_exc())
+        try:
             if baking is not None:
                 baking.close()
-            if preview:
-                u.EditorDialog.show_message("Motion Inbetweener", last_error, u.AppMsgType.OK)
-        u.unregister_slate_post_tick_callback(_active)
-        _active = None
+        except Exception as exc:
+            last_error = f"{last_error} Cleanup: {exc}"
+            u.log_error(last_error)
+        finally:
+            u.unregister_slate_post_tick_callback(_active)
+            _active = None
+            if task and not task.cancelled:
+                task.finish_executing_task(last_error is None)
+        if preview and last_result:
+            u.EditorAssetLibrary.sync_browser_to_objects([last_result])
+            u.get_editor_subsystem(u.AssetEditorSubsystem).open_editor_for_assets([out])
+        elif preview and last_error and not stop.is_set():
+            u.EditorDialog.show_message("Motion Inbetweener", last_error, u.AppMsgType.OK)
     advancing = False
     def poll(_delta):
         nonlocal advancing
         # Asset duplication, saving and dialogs can pump nested Slate ticks.
-        if advancing or not future.done():
+        if advancing:
             return
         advancing = True
         try:
@@ -125,7 +218,7 @@ def start(clip, first, last, *, pins=(), seed=42, steps=20, style="Auto", foot_l
             advancing = False
     _active = u.register_slate_post_tick_callback(poll)
     threading.Thread(target=run, daemon=True, name="MotionInbetweener").start()
-    u.log(f"Motion Inbetweener generating frames {first}..{last} of {clip.get_name()}")
+    u.log(f"Motion Inbetweener generating {description}")
 
 
 @u.uclass()
@@ -212,6 +305,7 @@ class CubelessInbetweenCompare(u.ToolMenuEntryScript):
 
 
 def register_menu():
+    import cubeless_motion_composer as composer
     menus = u.ToolMenus.get()
     if _menu_entries:
         return
@@ -235,4 +329,5 @@ def register_menu():
                          "Generate Inbetween Motion…", "Generate a new animation between frame anchors.")
         menu.add_menu_entry_object(entry)
         _menu_entries.append(entry)
+        composer.add_entries(menu_name, menu, _menu_entries)
     menus.refresh_all_widgets()

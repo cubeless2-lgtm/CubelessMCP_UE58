@@ -1,9 +1,9 @@
 {
   "FileVersion": 3,
-  "Version": 3,
-  "VersionName": "1.1.1",
+  "Version": 5,
+  "VersionName": "1.2.1",
   "FriendlyName": "Cubeless Motion Inbetweener",
-  "Description": "Generate between animation poses using a local ML Motion Inbetweener worker.",
+  "Description": "Generate motion from key poses, connect multiple animation clips or replace a range using a local ML Motion Inbetweener worker.",
   "Category": "Animation",
   "EnabledByDefault": false,
   "CanContainContent": true,

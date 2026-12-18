@@ -1,5 +1,6 @@
 """Compose UE animation samples on the game thread. Worker inputs are plain numbers."""
 from pathlib import Path
+import time
 import unreal as u
 import cubeless_inbetween_bake as bake
 import cubeless_motion_contact as contact
@@ -267,6 +268,8 @@ def _publish(plan, keys, folder):
         if not owned():
             raise RuntimeError(f"The pending output was moved, saved or removed: {package}")
     try:
+        yield "Creating asset", 60
+        check_owner()
         ctrl = out.controller
         ctrl.open_bracket("Write motion sequence", False)
         try:
@@ -288,8 +291,15 @@ def _publish(plan, keys, folder):
         if out.get_editor_property("enable_root_motion") != plan["root_motion"]:
             out.set_editor_property("enable_root_motion", plan["root_motion"])
         _store_markers(out, plan)
-        # Return control to the editor to dispatch pending compression before reading poses.
+        # GetAnimPoseAtFrame can synchronously finish outstanding compression even for
+        # raw poses. UE 5.8 does not expose the sequence compilation fence to Python.
+        # Give it a bounded head start across Slate ticks, without sleeping the game thread.
+        # Include scheduling overhead for a throttled background editor.
+        until = time.monotonic() + min(2., 1. + plan["count"]*len(keys)*.00004)
         yield "Finalizing tracks", 80
+        while time.monotonic() < until:
+            check_owner()
+            yield "Finalizing tracks", 80
         for i in range(plan["count"]):
             check_owner()
             observed = bake.raw_pose(out, i)
@@ -312,7 +322,8 @@ def _publish(plan, keys, folder):
     return out
 
 
-def _transition(plan, section, left, right, job, rotations, hips, bones, ordered, helpers, probes):
+def _transition(plan, section, left, right, job, rotations, hips, bones, ordered, helpers, probes,
+                neighbors=()):
     start = section["end"]
     end = next(f for f in job["frames"] if f > start)
     first, final = contact.helper_offsets(left, helpers), contact.helper_offsets(right, helpers)
@@ -321,6 +332,7 @@ def _transition(plan, section, left, right, job, rotations, hips, bones, ordered
     count = end-start
     # Keep only a short look-ahead of full UE poses. Support detection reads lightweight samples.
     pending = {}
+    locks = {s: {} for s in probes}
     ahead = min(fps+1, count-1) if probes else 0
     for i in range(1, count+ahead):
         if i <= count:
@@ -335,11 +347,18 @@ def _transition(plan, section, left, right, job, rotations, hips, bones, ordered
                 pending[i] = pose
             for s, v in probes.items():
                 samples[s].append(contact.sample(pose, s, v))
+            if neighbors and i in (ahead, count):
+                # The rolling pose buffer contains the leading and trailing windows
+                # at these two points, even on transitions longer than one second.
+                edge, neighbor = (0, neighbors[0]) if i == ahead else (count, neighbors[1])
+                for s, v in probes.items():
+                    contact.edge_locks(pending, samples[s], s, v[0], fps, section["floor"],
+                                       edge, contact.sample(neighbor, s, v), count, locks[s])
         j = i-ahead
         if 0 < j < count:
             pose = pending.pop(j)
             for s, v in probes.items():
-                contact.correct(pose, s, samples[s], v[0], fps, j, section["floor"])
+                contact.correct(pose, s, samples[s], v[0], fps, j, section["floor"], locks[s].get(j))
             contact.place_helpers(pose, first, final, j/count)
             yield pose
         else:
@@ -382,8 +401,10 @@ def compose(plan, results, folder, foot_lock=True):
             job = plan["jobs"][index]
             rotations, hips = yield from bake.decode_steps(results[index], job["samples"])
         section["floor"] = min(p.get_bone_pose("root", LOCAL).translation.z for p in (last, right))
+        neighbors = () if static or not probes else (
+            _clip_pose(section, section["end"]-1), _clip_pose(following, following["start"]+1))
         for pose in _transition(plan, section, last, right, job, rotations, hips,
-                                bones, ordered, helpers, probes):
+                                bones, ordered, helpers, probes, neighbors):
             if pose is not None:
                 append(pose)
             yield "Solving contacts", 20+40*len(keys["root"])//plan["count"]

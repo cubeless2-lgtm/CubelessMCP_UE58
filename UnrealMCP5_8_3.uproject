@@ -4,6 +4,7 @@
 	"Category": "",
 	"Description": "",
 	"Plugins": [
+		{ "Name": "UnrealCanvas", "Enabled": true, "TargetAllowList": ["Editor"] },
 		{
 			"Name": "KawaiiPhysics",
 			"Enabled": true

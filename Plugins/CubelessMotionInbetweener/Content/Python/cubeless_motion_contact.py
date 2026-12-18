@@ -99,22 +99,81 @@ def _leg(pose, side, move):
     pose.set_bone_pose(solved, foot, WORLD)
 
 
-def correct(pose, side, samples, scale, fps, index, floor):
+def edge_locks(poses, samples, side, scale, fps, floor, edge, neighbor, count, locks):
+    """Extend a planted source foot into a short, reachable part of the transition."""
+    fade = max(2, round(.13*fps))
+    step = 1 if edge == 0 else -1
+    anchor, height = samples[edge]
+    if (height > floor+2.5*scale or neighbor[1] > floor+2.5*scale or
+            anchor.distance2d(neighbor[0])*fps > 40.*scale):
+        return
+    # Never pull an airborne or fully extended leg down to meet the floor.
+    span = 0
+    for k in range(1, min(count//2, round(.24*fps))+1):
+        i = edge + k*step
+        point, low = samples[i]
+        if (low > floor+3.*scale or point.distance2d(anchor) > 33.*scale or
+                point.distance2d(samples[i-step][0])*fps > 185.*scale):
+            break
+        hip, knee, foot = [_bone(poses[i], b+side).translation for b in ("thigh", "calf", "foot")]
+        offset = anchor-point
+        offset.z = floor+.18*scale-low
+        reach = (hip-knee).length() + (knee-foot).length()
+        if (foot+offset-hip).length() > reach-.15*scale:
+            break
+        span = k
+    if not span:
+        return
+    limit = max(3.*scale, anchor.distance2d(samples[edge+span*step][0]))
+    for k in range(1, min(count, span+fade)):
+        i = edge+k*step
+        weight = _ease(1.-max(0, k-span)/fade)
+        if k > span:
+            # The correction must diminish as the foot swings away, even when
+            # its distance to the anchor grows faster than the blend decays.
+            weight *= min(1., limit/max(.001, anchor.distance2d(samples[i][0])))
+            weight *= _ease((floor+6.*scale-samples[i][1])/(3.*scale))
+        if weight <= 0.:
+            continue
+        if i in locks:
+            other, w = locks[i]
+            # A short gap may be influenced by both ends. Crossfade the targets.
+            anchor_mix = (other*w + anchor*weight)/(w+weight)
+            locks[i] = anchor_mix, min(1., w+weight)
+        else:
+            locks[i] = anchor, weight
+
+
+def correct(pose, side, samples, scale, fps, index, floor, lock=None):
     # Slow, low forefoot samples form a support run. Moving feet need clearance instead.
     def speed(i):
         a, b = max(0, i-1), min(len(samples)-1, i+1)
         return samples[a][0].distance2d(samples[b][0])*fps/(b-a)/scale
-    def support(i):
+    def support(i, extending=False):
         # A landing can be preceded by a fast swing. Include the first still sample
         # and the last one before takeoff without pinning a passing foot.
         nearby = samples[i][0]
         slow = min((nearby.distance2d(samples[j][0]) for j in (i-1, i+1)
                     if 0 <= j < len(samples)), default=float("inf"))*fps/scale
-        return samples[i][1] < floor+2.5*scale and (speed(i) < 55. or slow < 30.)
+        return samples[i][1] < floor+2.5*scale and (speed(i) < (85. if extending else 55.) or slow < 30.)
     pt, low = samples[index]
     edge = min(index, len(samples)-1-index)*30./fps
     motion = speed(index)
     delta = u.Vector()
+    # Allow a slow, short stance to continue through toe roll. A fast passing foot
+    # cannot initiate a stance by itself, even when it is close to the floor.
+    if not lock and support(index, True) and motion <= 85.:
+        radius = max(3, round(.14*fps))
+        start = end = index
+        while start and index-start <= radius and support(start-1, True):
+            start -= 1
+        while end+1 < len(samples) and end-index <= radius and support(end+1, True):
+            end += 1
+        if (start > 0 and end < len(samples)-1 and max(2, round(fps/15)) <= end-start <= radius
+                and any(support(i) for i in range(start, end+1))):
+            anchor = (samples[start][0]+samples[end][0])*.5
+            if all(anchor.distance2d(samples[i][0]) < 3.*scale for i in range(start, end+1)):
+                lock = anchor, 1.
     if support(index):
         start = index
         while start and index-start < fps and support(start-1):
@@ -130,5 +189,10 @@ def correct(pose, side, samples, scale, fps, index, floor):
     # Low sliding swings get a soft toe lift. Never lower a foot that is already airborne.
     clearance = scale*(0.18 + 4.5*_ease((motion-48.)/110.)*_ease(edge/3.))
     delta.z = min(10.*scale, max(0., floor+clearance-low))
+    if lock:
+        anchor, weight = lock
+        planted = anchor-pt
+        planted.z = max(-3.*scale, min(10.*scale, floor+.18*scale-low))
+        delta = delta*(1.-weight) + planted*weight
     if delta.length() > 0.001:
         _leg(pose, side, delta)
